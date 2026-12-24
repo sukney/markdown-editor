@@ -1,5 +1,7 @@
 # Markdown 编辑器（Rust + CPUI）
 
+[**English**](README.en.md) | 中文
+
 一个纯 CPU 渲染的 Markdown 预览 / 编辑器桌面应用：左边写 Markdown，右边实时看到渲染效果。界面完全由 [CPUI](https://cpui.io)（即时模式 UI，CPU 软件光栅，不需要显卡）绘制，Markdown 解析用 `pulldown-cmark`。界面支持**中文 / English 切换**，选择会记住。
 
 > **English overview.** A Markdown preview/editor desktop app in Rust, drawn entirely by [CPUI](https://cpui.io) with CPU software rasterization — no GPU needed. Edit on the left, see the rendered page on the right, and the right pane follows the left as you scroll so both sides always show the same place. It opens `.md` files (button, `Ctrl+O`, or drag-and-drop), shows images, renders `$…$` / `$$…$$` math and `\ce{}` chemistry, previews the real A4 paper with page-by-page render progress, exports a searchable PDF, and prints to the default printer. The whole UI ships in Chinese and English — switch with the `EN` / `中文` button in the header; the choice is saved to `%LOCALAPPDATA%\markdown-editor\settings.txt` and restored on the next launch. `.\package.ps1` produces a single GUI exe in `dist\` — double-clicking it opens the window with no console window behind it, at 5.74 MB (3.90 MB with `-Profile tiny`); see [打包](#打包). See [界面语言](#界面语言中文--english) for details.
