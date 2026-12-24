@@ -4,12 +4,77 @@
 //! 之所以不用 PDF 库自己排版：中文要嵌字体、还要处理换行与分页，交给浏览器既省事，
 //! 排版质量也更好，而且 Windows 自带 Edge，不额外依赖网络。
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::i18n::{self, Lang};
+
+/// 一次导出最多等多久。带一堆本地截图的文档本机实测二十多秒，
+/// 留足余量；真卡住就杀掉浏览器报错，而不是让按钮永远停在「导出中」。
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// 目标 PDF 的默认位置：与 Markdown 同目录、同名的 `.pdf`。
 pub fn suggested_path(document: &Path) -> PathBuf {
     document.with_extension("pdf")
+}
+
+/// 导出时先写这个文件，成功后再改名过去：
+/// 中途失败（浏览器崩了、超时、磁盘满）不会把上一次导出的 PDF 毁掉。
+/// 结尾故意还是 `.pdf`，免得浏览器因为扩展名不认识就不写。
+fn staging_path(target: &Path) -> PathBuf {
+    let stem = target
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".to_string());
+    target.with_file_name(format!("{stem}.exporting.pdf"))
+}
+
+/// 浏览器用户目录，复用可以让第二次导出快很多。
+fn profile_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("markdown-editor").join("browser-profile")
+}
+
+/// 一次浏览器调用的结果，失败时用来解释「为什么没出 PDF」。
+struct Outcome {
+    code: Option<i32>,
+    stderr: String,
+}
+
+impl Outcome {
+    fn describe(&self, lang: Lang) -> String {
+        let code = self
+            .code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| i18n::t(lang, "未知", "unknown").to_string());
+        // 浏览器的 stderr 里噪音很多（QQBrowser 探测、cookie 之类），挑第一条像原因的。
+        let reason = self
+            .stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .find(|line| {
+                line.contains("ERROR")
+                    || line.contains("Error")
+                    || line.contains("error")
+                    || line.contains("Failed")
+                    || line.contains("failed")
+            })
+            .unwrap_or(i18n::t(
+                lang,
+                "浏览器没给出原因",
+                "the browser gave no reason",
+            ));
+        i18n::tf(
+            lang,
+            || format!("退出码 {code}，{reason}"),
+            || format!("exit code {code}, {reason}"),
+        )
+    }
 }
 
 /// 导出一份 PDF。`base_dir` 用来把相对路径的图片解析成绝对路径。
@@ -18,14 +83,21 @@ pub fn export_pdf(
     title: &str,
     base_dir: Option<&Path>,
     target: &Path,
+    lang: Lang,
 ) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| format!("创建目录失败：{err}"))?;
+            std::fs::create_dir_all(parent).map_err(|err| {
+                i18n::tf(
+                    lang,
+                    || format!("创建目录失败：{err}"),
+                    || format!("Could not create the folder: {err}"),
+                )
+            })?;
         }
     }
 
-    let browser = find_browser()?;
+    let browser = find_browser(lang)?;
     let html = to_html(source, title, base_dir);
 
     let stamp = std::time::SystemTime::now()
@@ -33,55 +105,179 @@ pub fn export_pdf(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let work = std::env::temp_dir().join(format!("markdown-editor-{stamp}"));
-    std::fs::create_dir_all(&work).map_err(|err| format!("创建临时目录失败：{err}"))?;
+    std::fs::create_dir_all(&work).map_err(|err| {
+        i18n::tf(
+            lang,
+            || format!("创建临时目录失败：{err}"),
+            || format!("Could not create the temporary folder: {err}"),
+        )
+    })?;
     let page = work.join("document.html");
-    std::fs::write(&page, html.as_bytes()).map_err(|err| format!("写入临时 HTML 失败：{err}"))?;
+    std::fs::write(&page, html.as_bytes()).map_err(|err| {
+        i18n::tf(
+            lang,
+            || format!("写入临时 HTML 失败：{err}"),
+            || format!("Could not write the temporary HTML: {err}"),
+        )
+    })?;
 
-    // PDF 里若已存在同名文件，先删掉，避免把旧的当成新的。
-    let _ = std::fs::remove_file(target);
+    let staging = staging_path(target);
+    let _ = std::fs::remove_file(&staging);
 
-    let profile = work.join("profile");
     let url = file_url(&page);
-    let pdf_arg = format!("--print-to-pdf={}", target.display());
+    let pdf_arg = format!("--print-to-pdf={}", staging.display());
 
-    let mut last_error = String::new();
-    for headless in ["--headless=new", "--headless"] {
-        let output = Command::new(&browser)
-            .arg(headless)
-            .args([
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-sync",
-                "--no-pdf-header-footer",
-                &pdf_arg,
-            ])
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(&url)
-            .output();
+    // 两套配置挨个试：先复用固定 profile（快），再退到一次性 profile（干净）。
+    // 固定 profile 一旦被上一次的浏览器进程留下锁、或者里面的配置坏了，
+    // 无头浏览器会一声不响地退出、什么都不写，这就是「都导出失败」的典型来源。
+    let profiles = [
+        (
+            i18n::t(lang, "复用配置", "reused profile").to_string(),
+            profile_dir(),
+        ),
+        (
+            i18n::t(lang, "全新配置", "fresh profile").to_string(),
+            work.join("profile-clean"),
+        ),
+    ];
 
-        match output {
-            Ok(output) => {
-                let produced = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
-                if produced > 400 {
-                    let _ = std::fs::remove_dir_all(&work);
-                    return Ok(());
+    let mut failures: Vec<String> = Vec::new();
+    for (label, profile) in profiles {
+        let _ = std::fs::create_dir_all(&profile);
+        for headless in ["--headless=new", "--headless"] {
+            let _ = std::fs::remove_file(&staging);
+            let mut command = Command::new(&browser);
+            command
+                .arg(headless)
+                .args([
+                    "--disable-gpu",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-extensions",
+                    "--disable-sync",
+                    "--no-pdf-header-footer",
+                    &pdf_arg,
+                ])
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .arg(&url);
+
+            match run_browser(&mut command, EXPORT_TIMEOUT, lang) {
+                Ok(outcome) => {
+                    let produced = std::fs::metadata(&staging).map(|m| m.len()).unwrap_or(0);
+                    if produced > 400 {
+                        // 成功才动真正的目标文件。
+                        if let Err(err) = std::fs::rename(&staging, target) {
+                            let _ = std::fs::remove_file(&staging);
+                            let _ = std::fs::remove_dir_all(&work);
+                            let name = target
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| target.display().to_string());
+                            return Err(i18n::tf(
+                                lang,
+                                || {
+                                    format!(
+                                        "写不进 {name}：{err}。若这份 PDF 正在阅读器里打开，先关掉再导出"
+                                    )
+                                },
+                                || {
+                                    format!(
+                                        "Could not write {name}: {err}. If the PDF is open in a viewer, close it and export again"
+                                    )
+                                },
+                            ));
+                        }
+                        let _ = std::fs::remove_dir_all(&work);
+                        return Ok(());
+                    }
+                    failures.push(i18n::tf(
+                        lang,
+                        || format!("{headless}（{label}）：{}", outcome.describe(lang)),
+                        || format!("{headless} ({label}): {}", outcome.describe(lang)),
+                    ));
                 }
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                last_error = stderr
-                    .lines()
-                    .find(|line| line.contains("ERROR") || line.contains("Error"))
-                    .unwrap_or("浏览器没有生成 PDF")
-                    .trim()
-                    .to_string();
+                Err(err) => failures.push(i18n::tf(
+                    lang,
+                    || format!("{headless}（{label}）：{err}"),
+                    || format!("{headless} ({label}): {err}"),
+                )),
             }
-            Err(err) => last_error = format!("无法启动浏览器：{err}"),
         }
     }
 
+    let _ = std::fs::remove_file(&staging);
     let _ = std::fs::remove_dir_all(&work);
-    Err(format!("导出失败：{last_error}"))
+    Err(i18n::tf(
+        lang,
+        || {
+            format!(
+                "浏览器没有生成 PDF（试了 {} 次）：\n{}",
+                failures.len(),
+                failures.join("\n")
+            )
+        },
+        || {
+            format!(
+                "The browser did not produce a PDF ({} attempts):\n{}",
+                failures.len(),
+                failures.join("\n")
+            )
+        },
+    ))
+}
+
+/// 跑一次浏览器并等它结束，超时就杀掉。
+fn run_browser(command: &mut Command, limit: Duration, lang: Lang) -> Result<Outcome, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            i18n::tf(
+                lang,
+                || format!("无法启动浏览器：{err}"),
+                || format!("Could not start the browser: {err}"),
+            )
+        })?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                return Ok(Outcome {
+                    code: status.code(),
+                    stderr,
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return Err(i18n::tf(
+                    lang,
+                    || format!("等待浏览器失败：{err}"),
+                    || format!("Could not wait for the browser: {err}"),
+                ));
+            }
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(i18n::tf(
+                lang,
+                || format!("超过 {} 秒还没跑完，已结束浏览器", limit.as_secs()),
+                || {
+                    format!(
+                        "It did not finish within {} seconds, so the browser was stopped",
+                        limit.as_secs()
+                    )
+                },
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
 }
 
 /// 一个公式对应的 HTML 片段：块级公式单独居中占一行。
@@ -96,7 +292,7 @@ fn math_html(tex: &str, display: bool) -> String {
 }
 
 /// 找一个可用的 Chromium 内核浏览器（Edge 优先，其次 Chrome）。
-fn find_browser() -> Result<PathBuf, String> {
+pub(crate) fn find_browser(lang: Lang) -> Result<PathBuf, String> {
     if let Ok(path) = std::env::var("MARKDOWN_EDITOR_BROWSER") {
         let path = PathBuf::from(path);
         if path.is_file() {
@@ -120,11 +316,18 @@ fn find_browser() -> Result<PathBuf, String> {
     candidates
         .into_iter()
         .find(|path| path.is_file())
-        .ok_or_else(|| "没找到 Edge 或 Chrome，无法打印 PDF".to_string())
+        .ok_or_else(|| {
+            i18n::t(
+                lang,
+                "没找到 Edge 或 Chrome，无法打印 PDF",
+                "No Edge or Chrome found, so a PDF cannot be printed",
+            )
+            .to_string()
+        })
 }
 
 /// 组装自带样式的 HTML 文档。
-fn to_html(source: &str, title: &str, base_dir: Option<&Path>) -> String {
+pub(crate) fn to_html(source: &str, title: &str, base_dir: Option<&Path>) -> String {
     use pulldown_cmark::{Event, Options, Parser, html};
 
     let mut options = Options::empty();
@@ -200,7 +403,7 @@ fn resolve_images(html: &str, base_dir: &Path) -> String {
 ///
 /// 这里用 [`std::path::absolute`] 而不是 `canonicalize`：后者在 Windows 上会加 `\\?\` 前缀，
 /// 编码后变成 `%3F`，浏览器就打不开这个地址了。
-fn file_url(path: &Path) -> String {
+pub(crate) fn file_url(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut slashed = absolute.to_string_lossy().replace('\\', "/");
     if !slashed.starts_with('/') {
@@ -208,8 +411,8 @@ fn file_url(path: &Path) -> String {
     }
     let mut url = String::from("file://");
     for byte in slashed.bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
+        let keep =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
         if keep {
             url.push(byte as char);
         } else {
@@ -339,7 +542,8 @@ mod tests {
     }
 
     #[test]
-    fn remote_images_are_left_alone() {        let html = resolve_images("<img src=\"https://x/y.png\">", Path::new("C:/docs"));
+    fn remote_images_are_left_alone() {
+        let html = resolve_images("<img src=\"https://x/y.png\">", Path::new("C:/docs"));
         assert_eq!(html, "<img src=\"https://x/y.png\">");
     }
 
@@ -366,10 +570,21 @@ mod tests {
         std::fs::copy(&icon, dir.join("pic.png")).unwrap();
 
         let target = dir.join("图片.pdf");
-        export_pdf("# 图片\n\n![图标](pic.png)\n", "图片", Some(&dir), &target).expect("导出应当成功");
+        export_pdf(
+            "# 图片\n\n![图标](pic.png)\n",
+            "图片",
+            Some(&dir),
+            &target,
+            Lang::Zh,
+        )
+        .expect("导出应当成功");
         let bytes = std::fs::read(&target).expect("PDF 应当存在");
         assert!(bytes.starts_with(b"%PDF"));
-        assert!(bytes.len() > 10_000, "带图 PDF 只有 {} 字节，图片大概没进去", bytes.len());
+        assert!(
+            bytes.len() > 10_000,
+            "带图 PDF 只有 {} 字节，图片大概没进去",
+            bytes.len()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -387,7 +602,7 @@ mod tests {
         assert!(html.contains("<mfrac>"), "分式没进 MathML");
 
         let target = dir.join("公式.pdf");
-        export_pdf(source, "公式", None, &target).expect("导出应当成功");
+        export_pdf(source, "公式", None, &target, Lang::Zh).expect("导出应当成功");
         let bytes = std::fs::read(&target).expect("PDF 应当存在");
         assert!(bytes.starts_with(b"%PDF"));
         assert!(bytes.len() > 1000);
@@ -403,7 +618,14 @@ mod tests {
         let html = to_html(&source, "公式与特殊符号示例", Some(&base));
         assert!(html.contains("<math>"), "示例里的公式没进 HTML");
         let target = base.join("formulas.pdf");
-        export_pdf(&source, "公式与特殊符号示例", Some(&base), &target).expect("导出应当成功");
+        export_pdf(
+            &source,
+            "公式与特殊符号示例",
+            Some(&base),
+            &target,
+            Lang::Zh,
+        )
+        .expect("导出应当成功");
         let bytes = std::fs::read(&target).expect("PDF 应当存在");
         assert!(bytes.starts_with(b"%PDF"));
         println!("{} ({} 字节)", target.display(), bytes.len());
@@ -414,7 +636,8 @@ mod tests {
     #[ignore]
     fn dumps_html_for_inspection() {
         let path = std::env::temp_dir().join("md-export-sample.html");
-        let source = "# 渲染验收\n\n中文段落 **加粗** 与 `代码`。\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        let source =
+            "# 渲染验收\n\n中文段落 **加粗** 与 `代码`。\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
         std::fs::write(&path, to_html(source, "渲染验收", None)).unwrap();
         println!("{}", path.display());
     }
@@ -422,10 +645,11 @@ mod tests {
     /// 真跑一遍浏览器打印，验证整条链路（默认跳过：`cargo test -- --ignored`）。
     #[test]
     #[ignore]
-    fn exports_a_real_pdf() {        let target = std::env::temp_dir().join("cpui-md-export/测试.pdf");
+    fn exports_a_real_pdf() {
+        let target = std::env::temp_dir().join("cpui-md-export/测试.pdf");
         let source = "# 标题\n\n中文段落 **加粗**。\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n\
                       - [x] 完成\n- [ ] 待办\n\n```rust\nfn main() {}\n```\n";
-        export_pdf(source, "测试文档", None, &target).expect("导出应当成功");
+        export_pdf(source, "测试文档", None, &target, Lang::Zh).expect("导出应当成功");
         let bytes = std::fs::read(&target).expect("PDF 应当存在");
         assert!(bytes.starts_with(b"%PDF"), "应当是 PDF 文件");
         assert!(bytes.len() > 1000);

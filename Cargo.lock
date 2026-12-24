@@ -1247,6 +1247,8 @@ dependencies = [
  "cpui",
  "embed-resource",
  "pulldown-cmark",
+ "windows",
+ "windows-future",
 ]
 
 [[package]]

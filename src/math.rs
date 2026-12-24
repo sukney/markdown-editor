@@ -33,7 +33,10 @@ pub enum Node {
     /// 分式。
     Frac { num: Box<Node>, den: Box<Node> },
     /// 根号。
-    Sqrt { index: Option<Box<Node>>, body: Box<Node> },
+    Sqrt {
+        index: Option<Box<Node>>,
+        body: Box<Node>,
+    },
     /// 大型运算符（求和、积分等），显示模式下上下限在正上下方。
     Big {
         symbol: String,
@@ -48,61 +51,186 @@ pub enum Node {
 fn symbol(command: &str) -> Option<&'static str> {
     let found = match command {
         // 希腊字母
-        "alpha" => "α", "beta" => "β", "gamma" => "γ", "delta" => "δ",
-        "epsilon" => "ε", "varepsilon" => "ε", "zeta" => "ζ", "eta" => "η",
-        "theta" => "θ", "vartheta" => "ϑ", "iota" => "ι", "kappa" => "κ",
-        "lambda" => "λ", "mu" => "μ", "nu" => "ν", "xi" => "ξ",
-        "pi" => "π", "varpi" => "ϖ", "rho" => "ρ", "sigma" => "σ",
-        "varsigma" => "ς", "tau" => "τ", "upsilon" => "υ", "phi" => "φ",
-        "varphi" => "φ", "chi" => "χ", "psi" => "ψ", "omega" => "ω",
-        "Gamma" => "Γ", "Delta" => "Δ", "Theta" => "Θ", "Lambda" => "Λ",
-        "Xi" => "Ξ", "Pi" => "Π", "Sigma" => "Σ", "Upsilon" => "Υ",
-        "Phi" => "Φ", "Psi" => "Ψ", "Omega" => "Ω",
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "delta" => "δ",
+        "epsilon" => "ε",
+        "varepsilon" => "ε",
+        "zeta" => "ζ",
+        "eta" => "η",
+        "theta" => "θ",
+        "vartheta" => "ϑ",
+        "iota" => "ι",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "mu" => "μ",
+        "nu" => "ν",
+        "xi" => "ξ",
+        "pi" => "π",
+        "varpi" => "ϖ",
+        "rho" => "ρ",
+        "sigma" => "σ",
+        "varsigma" => "ς",
+        "tau" => "τ",
+        "upsilon" => "υ",
+        "phi" => "φ",
+        "varphi" => "φ",
+        "chi" => "χ",
+        "psi" => "ψ",
+        "omega" => "ω",
+        "Gamma" => "Γ",
+        "Delta" => "Δ",
+        "Theta" => "Θ",
+        "Lambda" => "Λ",
+        "Xi" => "Ξ",
+        "Pi" => "Π",
+        "Sigma" => "Σ",
+        "Upsilon" => "Υ",
+        "Phi" => "Φ",
+        "Psi" => "Ψ",
+        "Omega" => "Ω",
         // 运算
-        "pm" => "±", "mp" => "∓", "times" => "×", "div" => "÷", "cdot" => "·",
-        "ast" => "∗", "star" => "⋆", "circ" => "∘", "bullet" => "•",
-        "oplus" => "⊕", "otimes" => "⊗", "odot" => "⊙",
+        "pm" => "±",
+        "mp" => "∓",
+        "times" => "×",
+        "div" => "÷",
+        "cdot" => "·",
+        "ast" => "∗",
+        "star" => "⋆",
+        "circ" => "∘",
+        "bullet" => "•",
+        "oplus" => "⊕",
+        "otimes" => "⊗",
+        "odot" => "⊙",
         // 关系
-        "le" => "≤", "leq" => "≤", "ge" => "≥", "geq" => "≥",
-        "ne" => "≠", "neq" => "≠", "approx" => "≈", "equiv" => "≡",
-        "sim" => "∼", "simeq" => "≃", "cong" => "≅", "propto" => "∝",
-        "ll" => "≪", "gg" => "≫", "perp" => "⊥", "parallel" => "∥",
+        "le" => "≤",
+        "leq" => "≤",
+        "ge" => "≥",
+        "geq" => "≥",
+        "ne" => "≠",
+        "neq" => "≠",
+        "approx" => "≈",
+        "equiv" => "≡",
+        "sim" => "∼",
+        "simeq" => "≃",
+        "cong" => "≅",
+        "propto" => "∝",
+        "ll" => "≪",
+        "gg" => "≫",
+        "perp" => "⊥",
+        "parallel" => "∥",
         // 集合与逻辑
-        "in" => "∈", "notin" => "∉", "ni" => "∋", "subset" => "⊂",
-        "supset" => "⊃", "subseteq" => "⊆", "supseteq" => "⊇",
-        "cup" => "∪", "cap" => "∩", "emptyset" => "∅", "varnothing" => "∅",
-        "forall" => "∀", "exists" => "∃", "nexists" => "∄", "neg" => "¬",
-        "land" => "∧", "lor" => "∨", "wedge" => "∧", "vee" => "∨",
-        "implies" => "⟹", "iff" => "⟺",
+        "in" => "∈",
+        "notin" => "∉",
+        "ni" => "∋",
+        "subset" => "⊂",
+        "supset" => "⊃",
+        "subseteq" => "⊆",
+        "supseteq" => "⊇",
+        "cup" => "∪",
+        "cap" => "∩",
+        "emptyset" => "∅",
+        "varnothing" => "∅",
+        "forall" => "∀",
+        "exists" => "∃",
+        "nexists" => "∄",
+        "neg" => "¬",
+        "land" => "∧",
+        "lor" => "∨",
+        "wedge" => "∧",
+        "vee" => "∨",
+        "implies" => "⟹",
+        "iff" => "⟺",
         // 箭头
-        "to" => "→", "rightarrow" => "→", "leftarrow" => "←", "gets" => "←",
-        "leftrightarrow" => "↔", "Rightarrow" => "⇒", "Leftarrow" => "⇐",
-        "Leftrightarrow" => "⇔", "mapsto" => "↦", "uparrow" => "↑",
-        "downarrow" => "↓", "longrightarrow" => "⟶", "Longrightarrow" => "⟹",
+        "to" => "→",
+        "rightarrow" => "→",
+        "leftarrow" => "←",
+        "gets" => "←",
+        "leftrightarrow" => "↔",
+        "Rightarrow" => "⇒",
+        "Leftarrow" => "⇐",
+        "Leftrightarrow" => "⇔",
+        "mapsto" => "↦",
+        "uparrow" => "↑",
+        "downarrow" => "↓",
+        "longrightarrow" => "⟶",
+        "Longrightarrow" => "⟹",
         // 大型运算符
-        "sum" => "∑", "prod" => "∏", "coprod" => "∐", "int" => "∫",
-        "iint" => "∬", "iiint" => "∭", "oint" => "∮", "bigcup" => "⋃",
+        "sum" => "∑",
+        "prod" => "∏",
+        "coprod" => "∐",
+        "int" => "∫",
+        "iint" => "∬",
+        "iiint" => "∭",
+        "oint" => "∮",
+        "bigcup" => "⋃",
         "bigcap" => "⋂",
         // 杂项
-        "infty" => "∞", "partial" => "∂", "nabla" => "∇", "hbar" => "ℏ",
-        "ell" => "ℓ", "Re" => "ℜ", "Im" => "ℑ", "aleph" => "ℵ",
-        "angle" => "∠", "degree" => "°", "prime" => "′", "therefore" => "∴",
-        "because" => "∵", "ldots" => "…", "cdots" => "⋯", "vdots" => "⋮",
-        "ddots" => "⋱", "dagger" => "†", "ddagger" => "‡", "surd" => "√",
-        "checkmark" => "✓", "triangle" => "△", "square" => "□",
+        "infty" => "∞",
+        "partial" => "∂",
+        "nabla" => "∇",
+        "hbar" => "ℏ",
+        "ell" => "ℓ",
+        "Re" => "ℜ",
+        "Im" => "ℑ",
+        "aleph" => "ℵ",
+        "angle" => "∠",
+        "degree" => "°",
+        "prime" => "′",
+        "therefore" => "∴",
+        "because" => "∵",
+        "ldots" => "…",
+        "cdots" => "⋯",
+        "vdots" => "⋮",
+        "ddots" => "⋱",
+        "dagger" => "†",
+        "ddagger" => "‡",
+        "surd" => "√",
+        "checkmark" => "✓",
+        "triangle" => "△",
+        "square" => "□",
         // 括号与定界符
-        "langle" => "⟨", "rangle" => "⟩", "lfloor" => "⌊", "rfloor" => "⌋",
-        "lceil" => "⌈", "rceil" => "⌉", "lbrace" => "{", "rbrace" => "}",
-        "vert" => "|", "Vert" => "‖", "backslash" => "\\", "mid" => "|",
-        "nmid" => "∤", "lvert" => "|", "rvert" => "|", "lVert" => "‖", "rVert" => "‖",
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        "lfloor" => "⌊",
+        "rfloor" => "⌋",
+        "lceil" => "⌈",
+        "rceil" => "⌉",
+        "lbrace" => "{",
+        "rbrace" => "}",
+        "vert" => "|",
+        "Vert" => "‖",
+        "backslash" => "\\",
+        "mid" => "|",
+        "nmid" => "∤",
+        "lvert" => "|",
+        "rvert" => "|",
+        "lVert" => "‖",
+        "rVert" => "‖",
         // 其它常见符号
-        "AA" => "Å", "angstrom" => "Å",
-        "asymp" => "≍", "doteq" => "≐", "prec" => "≺", "succ" => "≻",
-        "nleq" => "≰", "ngeq" => "≱", "subsetneq" => "⊊", "triangleq" => "≜",
-        "diamond" => "⋄", "bigcirc" => "◯", "wp" => "℘",
-        "flat" => "♭", "sharp" => "♯", "natural" => "♮",
-        "clubsuit" => "♣", "heartsuit" => "♡", "spadesuit" => "♠", "diamondsuit" => "♢",
-        "Box" => "□", "blacksquare" => "■",
+        "AA" => "Å",
+        "angstrom" => "Å",
+        "asymp" => "≍",
+        "doteq" => "≐",
+        "prec" => "≺",
+        "succ" => "≻",
+        "nleq" => "≰",
+        "ngeq" => "≱",
+        "subsetneq" => "⊊",
+        "triangleq" => "≜",
+        "diamond" => "⋄",
+        "bigcirc" => "◯",
+        "wp" => "℘",
+        "flat" => "♭",
+        "sharp" => "♯",
+        "natural" => "♮",
+        "clubsuit" => "♣",
+        "heartsuit" => "♡",
+        "spadesuit" => "♠",
+        "diamondsuit" => "♢",
+        "Box" => "□",
+        "blacksquare" => "■",
         // 化学里常见的箭头写法
         "ce" => "",
         _ => return None,
@@ -476,7 +604,11 @@ fn merge_script(base: Node, sup: Option<Node>, sub: Option<Node>) -> Node {
             sup: sup.or(old_sup),
             sub: sub.or(old_sub),
         },
-        Node::Big { symbol, sup: s, sub: b } => Node::Big {
+        Node::Big {
+            symbol,
+            sup: s,
+            sub: b,
+        } => Node::Big {
             symbol,
             sup: sup.or(s),
             sub: sub.or(b),
@@ -574,7 +706,9 @@ fn parse_chem(raw: &str) -> Vec<Node> {
         if c == '^' {
             i += 1;
             let mut charge = String::new();
-            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '+' || chars[i] == '-') {
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || chars[i] == '+' || chars[i] == '-')
+            {
                 charge.push(chars[i]);
                 i += 1;
             }
@@ -673,7 +807,12 @@ fn dim_of(p: &Painter<'_>, node: &Node, size: f32, display: bool) -> Dim {
                 down = down.max(d.down + size * SUB_SHIFT);
             }
             Dim {
-                w: width + if script_width > 0.0 { script_width + 0.5 } else { 0.0 },
+                w: width
+                    + if script_width > 0.0 {
+                        script_width + 0.5
+                    } else {
+                        0.0
+                    },
                 up,
                 down,
             }
@@ -764,15 +903,36 @@ fn put(
             let mut script_width = 0.0f32;
             if let Some(sup) = sup {
                 let d = dim_of(p, sup, small, display);
-                put(p, sup, small, color, script_x, baseline - size * SUP_SHIFT, display);
+                put(
+                    p,
+                    sup,
+                    small,
+                    color,
+                    script_x,
+                    baseline - size * SUP_SHIFT,
+                    display,
+                );
                 script_width = script_width.max(d.w);
             }
             if let Some(sub) = sub {
                 let d = dim_of(p, sub, small, display);
-                put(p, sub, small, color, script_x, baseline + size * SUB_SHIFT, display);
+                put(
+                    p,
+                    sub,
+                    small,
+                    color,
+                    script_x,
+                    baseline + size * SUB_SHIFT,
+                    display,
+                );
                 script_width = script_width.max(d.w);
             }
-            x + base_dim.w + if script_width > 0.0 { script_width + 0.5 } else { 0.0 }
+            x + base_dim.w
+                + if script_width > 0.0 {
+                    script_width + 0.5
+                } else {
+                    0.0
+                }
         }
         Node::Frac { num, den } => {
             let small = size * FRAC_SCALE;
@@ -827,7 +987,12 @@ fn put(
                 cursor += d.w * 0.75;
             }
             // 根号：用字符画竖钩，再用一条线拉出上横。
-            p.text(font(size * 1.25), (cursor, baseline - size * 1.02), "√", color);
+            p.text(
+                font(size * 1.25),
+                (cursor, baseline - size * 1.02),
+                "√",
+                color,
+            );
             let start = cursor + size * 0.60;
             let end = start + body_dim.w + size * 0.10;
             let line_y = baseline - body_dim.up - size * 0.16;
@@ -1029,7 +1194,13 @@ fn measure_node(node: &Node, size: f32) -> Dim {
 
 fn estimate_text(text: &str, size: f32) -> f32 {
     text.chars()
-        .map(|c| if c.is_ascii() { size * 0.56 } else { size * 0.98 })
+        .map(|c| {
+            if c.is_ascii() {
+                size * 0.56
+            } else {
+                size * 0.98
+            }
+        })
         .sum()
 }
 
@@ -1254,7 +1425,11 @@ mod tests {
     fn has_script(nodes: &[Node], want_sup: bool) -> bool {
         nodes.iter().any(|node| match node {
             Node::Script { base, sup, sub } => {
-                let here = if want_sup { sup.is_some() } else { sub.is_some() };
+                let here = if want_sup {
+                    sup.is_some()
+                } else {
+                    sub.is_some()
+                };
                 here || has_script(std::slice::from_ref(base), want_sup)
             }
             Node::Row(items) => has_script(items, want_sup),
@@ -1268,11 +1443,15 @@ mod tests {
         let plain = to_plain(&nodes);
         assert!(plain.contains('2') && plain.contains('1'), "{plain}");
         assert!(
-            nodes.iter().any(|n| matches!(n, Node::Script { sup: Some(_), .. })),
+            nodes
+                .iter()
+                .any(|n| matches!(n, Node::Script { sup: Some(_), .. })),
             "应当有上标节点"
         );
         assert!(
-            nodes.iter().any(|n| matches!(n, Node::Script { sub: Some(_), .. })),
+            nodes
+                .iter()
+                .any(|n| matches!(n, Node::Script { sub: Some(_), .. })),
             "应当有下标节点"
         );
     }
@@ -1280,7 +1459,10 @@ mod tests {
     #[test]
     fn parses_fraction() {
         let nodes = parse(r"\frac{a+b}{2}");
-        assert!(matches!(nodes.first(), Some(Node::Frac { .. })), "{nodes:?}");
+        assert!(
+            matches!(nodes.first(), Some(Node::Frac { .. })),
+            "{nodes:?}"
+        );
     }
 
     #[test]
@@ -1317,7 +1499,10 @@ mod tests {
         let plain = to_plain(&nodes);
         assert!(plain.contains('2') && plain.contains('3'), "{plain}");
         assert!(plain.contains('→'), "箭头要转出来：{plain}");
-        assert!(has_script(&nodes, false), "元素后的数字应当是下标：{nodes:?}");
+        assert!(
+            has_script(&nodes, false),
+            "元素后的数字应当是下标：{nodes:?}"
+        );
     }
 
     #[test]

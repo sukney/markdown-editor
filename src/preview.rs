@@ -4,6 +4,7 @@ use std::path::Path;
 
 use cpui::{FontWeight, IconName, Style, TableColumn, Ui};
 
+use crate::i18n::{self, Lang};
 use crate::images::ImageCache;
 use crate::markdown::{Block, Span};
 
@@ -13,144 +14,182 @@ fn plain_text(spans: &[Span]) -> String {
 }
 
 /// 渲染一组块。
-pub fn render(ui: &mut Ui<'_>, blocks: &[Block], images: &mut ImageCache, base: Option<&Path>) {
+pub fn render(
+    ui: &mut Ui<'_>,
+    blocks: &[Block],
+    images: &mut ImageCache,
+    base: Option<&Path>,
+    lang: Lang,
+) {
+    render_with_tops(ui, blocks, images, base, lang, &mut Vec::new());
+}
+
+/// 渲染一组块，同时把每个顶层块在这次布局里的窗口 y 记进 `tops`。
+///
+/// 不可见的块记 `None`，下标和 `blocks` 严格一一对应——两个区滚动的对齐要靠这张表
+/// 把"源码第几行"换算成"预览里哪个位置"。递归渲染（引用、列表项）时调用 `render`，
+/// 只记最外层，右栏的滚动本来就是按顶层块走的。
+pub fn render_with_tops(
+    ui: &mut Ui<'_>,
+    blocks: &[Block],
+    images: &mut ImageCache,
+    base: Option<&Path>,
+    lang: Lang,
+    tops: &mut Vec<Option<f32>>,
+) {
     for block in blocks {
         if !block.is_visible() {
+            tops.push(None);
             continue;
         }
-        match block {
-            Block::Heading { level, spans } => {
-                let size = match level {
-                    1 => 30.0,
-                    2 => 24.0,
-                    3 => 20.0,
-                    4 => 18.0,
-                    _ => 16.0,
-                };
-                let top = if *level <= 2 { 22 } else { 16 };
-                ui.container(Style::column().w_fill().mt(top).mb(2))
-                    .children(|ui| {
-                        paragraph_styled(ui, spans, Some(size), Some(FontWeight::SEMIBOLD));
-                    });
-            }
-            Block::Paragraph(spans) => {
-                ui.container(Style::column().w_fill().my(4))
-                    .children(|ui| {
-                        paragraph(ui, spans);
-                    });
-            }
-            Block::Image { src, alt } => {
-                image_block(ui, src, alt, images, base);
-            }
-            Block::Math { tex } => {
-                let theme = ui.theme();
-                let nodes = crate::math::parse(tex);
-                let size = 17.0;
-                let dim = crate::math::measure(&nodes, size, true);
-                // 上下留一点余量：分式、积分上下限、上标容易顶到画布边缘被裁掉。
-                let pad = 4.0;
-                let height = (dim.h() + pad).max(size * 1.4);
-                // 画布自己定尺寸，公式在里面按坐标排版，不会被弹性布局压扁。
-                ui.container(Style::row().w_fill().my(10).justify_center())
-                    .children(|ui| {
-                        ui.canvas(dim.w, height).paint(|p| {
-                            crate::math::paint(
-                                p,
-                                &nodes,
-                                size,
-                                theme.foreground,
-                                dim.up + 2.0,
-                                true,
-                                dim.w,
-                            );
-                        });
-                    });
-            }
-            Block::Code { lang, code } => {
-                let theme = ui.theme();
-                ui.container(
-                    Style::column()
-                        .w_fill()
-                        .my(10)
-                        .p(14)
-                        .gap(6)
-                        .bg(theme.muted)
-                        .rounded(8),
-                )
+        let (_, area) = ui
+            .container(Style::column().w_fill())
+            .children_with_response(|ui| {
+                render_block(ui, block, images, base, lang);
+            });
+        tops.push(Some(area.rect().y));
+    }
+}
+
+/// 单个块的排版。
+fn render_block(
+    ui: &mut Ui<'_>,
+    block: &Block,
+    images: &mut ImageCache,
+    base: Option<&Path>,
+    lang: Lang,
+) {
+    match block {
+        Block::Heading { level, spans } => {
+            let size = match level {
+                1 => 30.0,
+                2 => 24.0,
+                3 => 20.0,
+                4 => 18.0,
+                _ => 16.0,
+            };
+            let top = if *level <= 2 { 22 } else { 16 };
+            ui.container(Style::column().w_fill().mt(top).mb(2))
                 .children(|ui| {
-                    if !lang.is_empty() {
-                        ui.text(lang.to_lowercase()).text_sm().muted();
-                    }
-                    ui.text(code).mono().text_sm();
+                    paragraph_styled(ui, spans, Some(size), Some(FontWeight::SEMIBOLD));
                 });
-            }
-            Block::Quote(blocks) => {
-                let theme = ui.theme();
-                ui.container(Style::row().w_fill().my(8).pl(14))
-                    .text_color(theme.muted_foreground)
-                    .children(|ui| {
-                        ui.container(Style::column().w_fill()).children(|ui| {
-                            render(ui, blocks, images, base);
-                        });
+        }
+        Block::Paragraph(spans) => {
+            ui.container(Style::column().w_fill().my(4)).children(|ui| {
+                paragraph(ui, spans);
+            });
+        }
+        Block::Image { src, alt } => {
+            image_block(ui, src, alt, images, base, lang);
+        }
+        Block::Math { tex } => {
+            let theme = ui.theme();
+            let nodes = crate::math::parse(tex);
+            let size = 17.0;
+            let dim = crate::math::measure(&nodes, size, true);
+            // 上下留一点余量：分式、积分上下限、上标容易顶到画布边缘被裁掉。
+            let pad = 4.0;
+            let height = (dim.h() + pad).max(size * 1.4);
+            // 画布自己定尺寸，公式在里面按坐标排版，不会被弹性布局压扁。
+            ui.container(Style::row().w_fill().my(10).justify_center())
+                .children(|ui| {
+                    ui.canvas(dim.w, height).paint(|p| {
+                        crate::math::paint(
+                            p,
+                            &nodes,
+                            size,
+                            theme.foreground,
+                            dim.up + 2.0,
+                            true,
+                            dim.w,
+                        );
                     });
-            }
-            Block::List { items } => {
-                let theme = ui.theme();
-                ui.container(Style::column().w_fill().my(6).gap(4))
-                    .children(|ui| {
-                        for item in items {
-                            ui.container(Style::row().w_fill().gap(8)).children(|ui| {
-                                let marker = match item.checked {
-                                    Some(true) => "☑".to_string(),
-                                    Some(false) => "☐".to_string(),
-                                    None => item.marker.clone(),
-                                };
-                                let tint = match item.checked {
-                                    Some(true) => theme.success,
-                                    _ => theme.muted_foreground,
-                                };
-                                ui.text(marker).mono().text_color(tint).w(30);
-                                ui.container(Style::column().w_fill().gap(2))
-                                    .children(|ui| {
-                                        render(ui, &item.blocks, images, base);
-                                    });
+                });
+        }
+        Block::Code { lang, code } => {
+            let theme = ui.theme();
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .my(10)
+                    .p(14)
+                    .gap(6)
+                    .bg(theme.muted)
+                    .rounded(8),
+            )
+            .children(|ui| {
+                if !lang.is_empty() {
+                    ui.text(lang.to_lowercase()).text_sm().muted();
+                }
+                ui.text(code).mono().text_sm();
+            });
+        }
+        Block::Quote(blocks) => {
+            let theme = ui.theme();
+            ui.container(Style::row().w_fill().my(8).pl(14))
+                .text_color(theme.muted_foreground)
+                .children(|ui| {
+                    ui.container(Style::column().w_fill()).children(|ui| {
+                        render(ui, blocks, images, base, lang);
+                    });
+                });
+        }
+        Block::List { items } => {
+            let theme = ui.theme();
+            ui.container(Style::column().w_fill().my(6).gap(4))
+                .children(|ui| {
+                    for item in items {
+                        ui.container(Style::row().w_fill().gap(8)).children(|ui| {
+                            let marker = match item.checked {
+                                Some(true) => "☑".to_string(),
+                                Some(false) => "☐".to_string(),
+                                None => item.marker.clone(),
+                            };
+                            let tint = match item.checked {
+                                Some(true) => theme.success,
+                                _ => theme.muted_foreground,
+                            };
+                            ui.text(marker).mono().text_color(tint).w(30);
+                            ui.container(Style::column().w_fill().gap(2))
+                                .children(|ui| {
+                                    render(ui, &item.blocks, images, base, lang);
+                                });
+                        });
+                    }
+                });
+        }
+        Block::Rule => {
+            ui.container(Style::column().w_fill().my(10))
+                .children(|ui| {
+                    ui.separator();
+                });
+        }
+        Block::Table { head, rows } => {
+            let widest = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            let columns_count = head.len().max(widest).max(1);
+            let titles: Vec<String> = (0..columns_count)
+                .map(|i| head.get(i).map(|cell| plain_text(cell)).unwrap_or_default())
+                .collect();
+            let columns: Vec<TableColumn> = titles
+                .iter()
+                .map(|title| TableColumn::new(title.as_str()))
+                .collect();
+            let _ = ui
+                .container(Style::column().w_fill().my(10))
+                .children(|ui| {
+                    ui.table(&columns, rows.len()).show(|row, i| {
+                        for column in 0..columns_count {
+                            let cell: &[Span] = rows
+                                .get(i)
+                                .and_then(|cells| cells.get(column))
+                                .map(|spans| spans.as_slice())
+                                .unwrap_or(&[]);
+                            row.cell(|ui| {
+                                paragraph(ui, cell);
                             });
                         }
-                    });
-            }
-            Block::Rule => {
-                ui.container(Style::column().w_fill().my(10))
-                    .children(|ui| {
-                        ui.separator();
-                    });
-            }
-            Block::Table { head, rows } => {
-                let widest = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-                let columns_count = head.len().max(widest).max(1);
-                let titles: Vec<String> = (0..columns_count)
-                    .map(|i| head.get(i).map(|cell| plain_text(cell)).unwrap_or_default())
-                    .collect();
-                let columns: Vec<TableColumn> = titles
-                    .iter()
-                    .map(|title| TableColumn::new(title.as_str()))
-                    .collect();
-                let _ = ui
-                    .container(Style::column().w_fill().my(10))
-                    .children(|ui| {
-                        ui.table(&columns, rows.len()).show(|row, i| {
-                            for column in 0..columns_count {
-                                let cell: &[Span] = rows
-                                    .get(i)
-                                    .and_then(|cells| cells.get(column))
-                                    .map(|spans| spans.as_slice())
-                                    .unwrap_or(&[]);
-                                row.cell(|ui| {
-                                    paragraph(ui, cell);
-                                });
-                            }
-                        })
-                    });
-            }
+                    })
+                });
         }
     }
 }
@@ -162,6 +201,7 @@ fn image_block(
     alt: &str,
     images: &mut ImageCache,
     base: Option<&Path>,
+    lang: Lang,
 ) {
     let theme = ui.theme();
     let room = (ui.available_width() - 4.0).max(120.0);
@@ -194,7 +234,13 @@ fn image_block(
                     ui.container(Style::column().w_fill().gap(2))
                         .children(|ui| {
                             ui.text(label).text_sm();
-                            ui.text(format!("图片无法显示：{src}")).text_sm().muted();
+                            ui.text(i18n::tf(
+                                lang,
+                                || format!("图片无法显示：{src}"),
+                                || format!("Image not available: {src}"),
+                            ))
+                            .text_sm()
+                            .muted();
                         });
                 });
             }

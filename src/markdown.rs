@@ -93,7 +93,13 @@ impl Style {
 }
 
 enum Frame {
-    Root(Vec<Block>),
+    /// 根：`blocks` 是成品块，`lines` 是每个顶层块的起始行号（0 开始），
+    /// `pending` 是正在解析的那个顶层块的行号。编辑区和预览区靠它对齐滚动位置。
+    Root {
+        blocks: Vec<Block>,
+        lines: Vec<usize>,
+        pending: usize,
+    },
     Quote(Vec<Block>),
     Item {
         marker: String,
@@ -124,88 +130,130 @@ fn heading_level(level: HeadingLevel) -> u8 {
     level as u8
 }
 
-/// 解析整篇 Markdown。
+/// 解析整篇 Markdown。程序里走 [`parse_indexed`]（还要行号表），这个只给测试用。
+#[cfg(test)]
 pub fn parse(source: &str) -> Vec<Block> {
+    parse_indexed(source).0
+}
+
+/// 解析整篇 Markdown，同时给出每个顶层块的起始行号（0 开始）。
+///
+/// 两个区滚动对齐要用它：只知道"滚了百分之几"对不上位置（源码一行在预览里可能是一张
+/// 几百像素高的图），得知道"这一屏顶部是第几行"以及"那一行在预览里落在哪个块的哪一段"。
+pub fn parse_indexed(source: &str) -> (Vec<Block>, Vec<usize>) {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_MATH);
 
-    let mut frames: Vec<Frame> = vec![Frame::Root(Vec::new())];
+    // 每行起始字节偏移，事件里的 range.start 落在第几行二分一下就有。
+    let mut line_starts = vec![0usize];
+    line_starts.extend(
+        source
+            .bytes()
+            .enumerate()
+            .filter(|(_, b)| *b == b'\n')
+            .map(|(i, _)| i + 1),
+    );
+
+    let mut frames: Vec<Frame> = vec![Frame::Root {
+        blocks: Vec::new(),
+        lines: Vec::new(),
+        pending: 0,
+    }];
     let mut style = Style::default();
     // 正在解析的图片：`![alt](src)` 里的 alt 走 Text 事件，src 在起始标签上。
     let mut image_src: Option<String> = None;
     let mut image_alt = String::new();
 
-    for event in Parser::new_ext(source, options) {
+    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
         match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => frames.push(Frame::Para(Vec::new())),
-                Tag::Heading { level, .. } => {
-                    frames.push(Frame::Heading(heading_level(level), Vec::new()))
-                }
-                Tag::BlockQuote(_) => frames.push(Frame::Quote(Vec::new())),
-                Tag::CodeBlock(kind) => {
-                    let lang = match kind {
-                        CodeBlockKind::Fenced(info) => {
-                            info.split_whitespace().next().unwrap_or("").to_owned()
-                        }
-                        CodeBlockKind::Indented => String::new(),
-                    };
-                    frames.push(Frame::Code {
-                        lang,
-                        code: String::new(),
-                    });
-                }
-                Tag::List(start) => frames.push(Frame::List {
-                    ordered: start.is_some(),
-                    next: start.unwrap_or(1),
-                    items: Vec::new(),
-                }),
-                Tag::Item => {
-                    let (ordered, number) = match frames.last_mut() {
-                        Some(Frame::List { ordered, next, .. }) => {
-                            let n = *next;
-                            *next += 1;
-                            (*ordered, n)
-                        }
-                        _ => (false, 0),
-                    };
-                    let marker = if ordered {
-                        format!("{number}.")
-                    } else {
-                        "•".to_string()
-                    };
-                    frames.push(Frame::Item {
-                        marker,
-                        checked: None,
-                        spans: Vec::new(),
-                        blocks: Vec::new(),
-                    });
-                }
-                Tag::Table(_) => frames.push(Frame::Table {
-                    head: Vec::new(),
-                    rows: Vec::new(),
-                    row: Vec::new(),
-                    cell: None,
-                }),
-                Tag::TableCell => {
-                    if let Some(Frame::Table { cell, .. }) = frames.last_mut() {
-                        *cell = Some(Vec::new());
+            Event::Start(tag) => {
+                // 顶层块的起点：记下它从第几行开始。嵌套块（引用 / 列表项里的块）跟着
+                // 外层块走，不改这个值。
+                if frames.len() == 1
+                    && matches!(
+                        tag,
+                        Tag::Paragraph
+                            | Tag::Heading { .. }
+                            | Tag::BlockQuote(_)
+                            | Tag::CodeBlock(_)
+                            | Tag::List(_)
+                            | Tag::Table(_)
+                    )
+                {
+                    if let Some(Frame::Root { pending, .. }) = frames.first_mut() {
+                        *pending = line_of(&line_starts, range.start);
                     }
                 }
-                Tag::Emphasis => style.italic += 1,
-                Tag::Strong => style.bold += 1,
-                Tag::Strikethrough => style.strike += 1,
-                Tag::Link { .. } => style.link += 1,
-                Tag::Image { dest_url, .. } => {
-                    style.link += 1;
-                    image_src = Some(dest_url.to_string());
-                    image_alt.clear();
+                match tag {
+                    Tag::Paragraph => frames.push(Frame::Para(Vec::new())),
+                    Tag::Heading { level, .. } => {
+                        frames.push(Frame::Heading(heading_level(level), Vec::new()))
+                    }
+                    Tag::BlockQuote(_) => frames.push(Frame::Quote(Vec::new())),
+                    Tag::CodeBlock(kind) => {
+                        let lang = match kind {
+                            CodeBlockKind::Fenced(info) => {
+                                info.split_whitespace().next().unwrap_or("").to_owned()
+                            }
+                            CodeBlockKind::Indented => String::new(),
+                        };
+                        frames.push(Frame::Code {
+                            lang,
+                            code: String::new(),
+                        });
+                    }
+                    Tag::List(start) => frames.push(Frame::List {
+                        ordered: start.is_some(),
+                        next: start.unwrap_or(1),
+                        items: Vec::new(),
+                    }),
+                    Tag::Item => {
+                        let (ordered, number) = match frames.last_mut() {
+                            Some(Frame::List { ordered, next, .. }) => {
+                                let n = *next;
+                                *next += 1;
+                                (*ordered, n)
+                            }
+                            _ => (false, 0),
+                        };
+                        let marker = if ordered {
+                            format!("{number}.")
+                        } else {
+                            "•".to_string()
+                        };
+                        frames.push(Frame::Item {
+                            marker,
+                            checked: None,
+                            spans: Vec::new(),
+                            blocks: Vec::new(),
+                        });
+                    }
+                    Tag::Table(_) => frames.push(Frame::Table {
+                        head: Vec::new(),
+                        rows: Vec::new(),
+                        row: Vec::new(),
+                        cell: None,
+                    }),
+                    Tag::TableCell => {
+                        if let Some(Frame::Table { cell, .. }) = frames.last_mut() {
+                            *cell = Some(Vec::new());
+                        }
+                    }
+                    Tag::Emphasis => style.italic += 1,
+                    Tag::Strong => style.bold += 1,
+                    Tag::Strikethrough => style.strike += 1,
+                    Tag::Link { .. } => style.link += 1,
+                    Tag::Image { dest_url, .. } => {
+                        style.link += 1;
+                        image_src = Some(dest_url.to_string());
+                        image_alt.clear();
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Event::End(tag) => match tag {
                 TagEnd::Paragraph => {
                     if let Some(Frame::Para(spans)) = pop(&mut frames) {
@@ -278,7 +326,10 @@ pub fn parse(source: &str) -> Vec<Block> {
                     }
                 }
                 TagEnd::Table => {
-                    if let Some(Frame::Table { head, rows, row, .. }) = pop(&mut frames) {
+                    if let Some(Frame::Table {
+                        head, rows, row, ..
+                    }) = pop(&mut frames)
+                    {
                         let mut rows = rows;
                         if !row.is_empty() {
                             rows.push(row);
@@ -330,7 +381,14 @@ pub fn parse(source: &str) -> Vec<Block> {
                 span.math_block = true;
                 push_image_span(&mut frames, span);
             }
-            Event::Rule => push_block(&mut frames, Block::Rule),
+            Event::Rule => {
+                if frames.len() == 1 {
+                    if let Some(Frame::Root { pending, .. }) = frames.first_mut() {
+                        *pending = line_of(&line_starts, range.start);
+                    }
+                }
+                push_block(&mut frames, Block::Rule);
+            }
             Event::TaskListMarker(checked) => {
                 if let Some(Frame::Item { checked: slot, .. }) = frames.last_mut() {
                     *slot = Some(checked);
@@ -341,8 +399,16 @@ pub fn parse(source: &str) -> Vec<Block> {
     }
 
     match frames.swap_remove(0) {
-        Frame::Root(blocks) => blocks,
-        _ => Vec::new(),
+        Frame::Root { blocks, lines, .. } => (blocks, lines),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// 某个字节偏移在第几行（0 开始）。
+fn line_of(line_starts: &[usize], offset: usize) -> usize {
+    match line_starts.binary_search(&offset) {
+        Ok(index) => index,
+        Err(index) => index.saturating_sub(1),
     }
 }
 
@@ -366,7 +432,15 @@ fn push_block(frames: &mut Vec<Frame>, block: Block) {
         return;
     }
     match frames.last_mut() {
-        Some(Frame::Root(blocks)) | Some(Frame::Quote(blocks)) => blocks.push(block),
+        Some(Frame::Root {
+            blocks,
+            lines,
+            pending,
+        }) => {
+            blocks.push(block);
+            lines.push(*pending);
+        }
+        Some(Frame::Quote(blocks)) => blocks.push(block),
         _ => {}
     }
 }
@@ -379,7 +453,9 @@ fn append(frames: &mut Vec<Frame>, span: Span) {
         Some(Frame::Para(spans)) => push_span(spans, span),
         Some(Frame::Heading(_, spans)) => push_span(spans, span),
         Some(Frame::Item { spans, .. }) => push_span(spans, span),
-        Some(Frame::Table { cell: Some(cell), .. }) => push_span(cell, span),
+        Some(Frame::Table {
+            cell: Some(cell), ..
+        }) => push_span(cell, span),
         Some(Frame::Code { code, .. }) => code.push_str(&span.text),
         _ => {}
     }
@@ -390,7 +466,9 @@ fn push_image_span(frames: &mut Vec<Frame>, span: Span) {
         Some(Frame::Para(spans)) => push_span(spans, span),
         Some(Frame::Heading(_, spans)) => push_span(spans, span),
         Some(Frame::Item { spans, .. }) => push_span(spans, span),
-        Some(Frame::Table { cell: Some(cell), .. }) => push_span(cell, span),
+        Some(Frame::Table {
+            cell: Some(cell), ..
+        }) => push_span(cell, span),
         _ => {}
     }
 }
@@ -576,7 +654,12 @@ mod tests {
             })
             .expect("应当解析出列表");
         assert_eq!(items.len(), 1);
-        assert!(items[0].blocks.iter().any(|b| matches!(b, Block::List { .. })));
+        assert!(
+            items[0]
+                .blocks
+                .iter()
+                .any(|b| matches!(b, Block::List { .. }))
+        );
     }
 
     #[test]
@@ -600,5 +683,29 @@ mod tests {
             None => panic!("没有解析出任何块"),
         }
     }
-}
 
+    #[test]
+    fn indexed_lines_point_at_block_starts() {
+        let source = "# 标题\n\n第一段\n\n- 项目甲\n- 项目乙\n\n```rust\nfn main() {}\n```\n";
+        let (blocks, lines) = parse_indexed(source);
+        assert_eq!(blocks.len(), lines.len(), "行号表要和块一一对应");
+        assert_eq!(blocks.len(), 4, "标题 / 段落 / 列表 / 代码块");
+
+        let line_of = |needle: &str| {
+            let at = source.find(needle).expect("样本里没有这段文字");
+            source[..at].matches('\n').count()
+        };
+        assert_eq!(lines[0], line_of("# 标题"));
+        assert_eq!(lines[1], line_of("第一段"));
+        assert_eq!(lines[2], line_of("- 项目甲"));
+        assert_eq!(lines[3], line_of("```rust"));
+    }
+
+    #[test]
+    fn indexed_lines_skip_nested_blocks_of_quotes() {
+        // 引用里的块不开新的顶层块，行号表只有一条，不能跟着往里跳。
+        let (blocks, lines) = parse_indexed("> 引用第一段\n>\n> 引用第二段\n");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(lines, vec![0]);
+    }
+}

@@ -1,1 +1,7 @@
 /target
+/dist
+
+# 打包产物：源码在仓库里，exe / zip 走 Releases
+*.exe
+*.pdb
+*.zip

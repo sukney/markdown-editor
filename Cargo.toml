@@ -9,5 +9,44 @@ build = "build.rs"
 cpui = { version = "0.4.3", features = ["png", "jpeg", "webp"] }
 pulldown-cmark = "0.13.6"
 
+# 打印预览要把导出的 PDF 逐页渲染成位图；Windows 自带 Windows.Data.Pdf，不必再打包 PDF 引擎。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Storage",
+    "Storage_Streams",
+    "Foundation",
+    "Win32_Globalization",
+    "Win32_System_WinRT",
+    # 打包成 GUI 程序后没有控制台，启动失败得弹个错误框告诉用户原因。
+    "Win32_UI_WindowsAndMessaging",
+] }
+# windows 0.62 把异步接口搬到了这个 crate 里。
+windows-future = "0.3"
+
 [build-dependencies]
 embed-resource = "3"
+
+[profile.release]
+# 打包体积：fat LTO 把跨 crate 调用的内联做掉，符号表剥掉，panic 直接 abort
+# （省掉整套栈展开代码）。这一组参数在实测里把 7.18 MB 压到 4.7 MB 左右。
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
+panic = "abort"
+
+[profile.small]
+# 还想更小就用它：cargo build --profile small
+# opt-level="s" 换体积会牺牲一点 CPU 渲染速度（这个界面的每一帧都是 CPU 画的）。
+inherits = "release"
+opt-level = "s"
+
+[profile.tiny]
+# 极限体积：opt-level="z" 连依赖也按体积优化。渲染会明显慢一些，只在「一定要小」时用。
+inherits = "release"
+opt-level = "z"
+
+[profile.tiny.package."*"]
+opt-level = "z"
+

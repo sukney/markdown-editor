@@ -136,7 +136,15 @@ mod tests {
     #[test]
     fn missing_file_is_cached_as_none() {
         let mut cache = ImageCache::default();
-        assert!(cache.get("nope.png", Some(Path::new("D:/definitely/not/here"))).is_none());
-        assert!(cache.get("nope.png", Some(Path::new("D:/definitely/not/here"))).is_none());
+        assert!(
+            cache
+                .get("nope.png", Some(Path::new("D:/definitely/not/here")))
+                .is_none()
+        );
+        assert!(
+            cache
+                .get("nope.png", Some(Path::new("D:/definitely/not/here")))
+                .is_none()
+        );
     }
 }

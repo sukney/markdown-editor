@@ -32,6 +32,11 @@ mod imp {
         fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     }
 
+    #[link(name = "winspool")]
+    unsafe extern "system" {
+        fn GetDefaultPrinterW(buffer: *mut u16, size: *mut u32) -> i32;
+    }
+
     const GW_OWNER: u32 = 4;
 
     /// 枚举过程中记录面积最大的「无主可见窗口」。
@@ -104,6 +109,26 @@ mod imp {
     pub fn client_size() -> Option<(f32, f32)> {
         client_of(handle()?)
     }
+
+    /// 系统默认打印机的名字，用来在状态栏告诉用户纸会出在哪台机器上。
+    pub fn default_printer() -> Option<String> {
+        let mut size = 0u32;
+        // SAFETY: 传空缓冲只是查询所需长度，系统只写 size。
+        unsafe { GetDefaultPrinterW(std::ptr::null_mut(), &mut size) };
+        if size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; size as usize];
+        // SAFETY: buffer 正好是系统刚要求的长度（含结尾 NUL）。
+        if unsafe { GetDefaultPrinterW(buffer.as_mut_ptr(), &mut size) } == 0 {
+            return None;
+        }
+        let len = buffer
+            .iter()
+            .position(|ch| *ch == 0)
+            .unwrap_or(buffer.len());
+        String::from_utf16(&buffer[..len]).ok()
+    }
 }
 
 #[cfg(not(windows))]
@@ -111,6 +136,10 @@ mod imp {
     pub fn client_size() -> Option<(f32, f32)> {
         None
     }
+
+    pub fn default_printer() -> Option<String> {
+        None
+    }
 }
 
-pub use imp::client_size;
+pub use imp::{client_size, default_printer};
