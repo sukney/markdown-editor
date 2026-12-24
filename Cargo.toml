@@ -2,7 +2,12 @@
 name = "markdown-editor"
 version = "0.1.0"
 edition = "2024"
+build = "build.rs"
 
 [dependencies]
-cpui = "0.4.3"
+# png 是预览图片的基础，jpeg / webp 打开相机与网络来源的常见格式。
+cpui = { version = "0.4.3", features = ["png", "jpeg", "webp"] }
 pulldown-cmark = "0.13.6"
+
+[build-dependencies]
+embed-resource = "3"

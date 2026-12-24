@@ -1,7 +1,10 @@
 //! 预览面板：把解析出来的块树渲染成 CPUI 控件。
 
-use cpui::{FontWeight, Style, TableColumn, Ui};
+use std::path::Path;
 
+use cpui::{FontWeight, IconName, Style, TableColumn, Ui};
+
+use crate::images::ImageCache;
 use crate::markdown::{Block, Span};
 
 /// 把行内片段拼成纯文本（表头标题用）。
@@ -10,7 +13,7 @@ fn plain_text(spans: &[Span]) -> String {
 }
 
 /// 渲染一组块。
-pub fn render(ui: &mut Ui<'_>, blocks: &[Block]) {
+pub fn render(ui: &mut Ui<'_>, blocks: &[Block], images: &mut ImageCache, base: Option<&Path>) {
     for block in blocks {
         if !block.is_visible() {
             continue;
@@ -34,6 +37,33 @@ pub fn render(ui: &mut Ui<'_>, blocks: &[Block]) {
                 ui.container(Style::column().w_fill().my(4))
                     .children(|ui| {
                         paragraph(ui, spans);
+                    });
+            }
+            Block::Image { src, alt } => {
+                image_block(ui, src, alt, images, base);
+            }
+            Block::Math { tex } => {
+                let theme = ui.theme();
+                let nodes = crate::math::parse(tex);
+                let size = 17.0;
+                let dim = crate::math::measure(&nodes, size, true);
+                // 上下留一点余量：分式、积分上下限、上标容易顶到画布边缘被裁掉。
+                let pad = 4.0;
+                let height = (dim.h() + pad).max(size * 1.4);
+                // 画布自己定尺寸，公式在里面按坐标排版，不会被弹性布局压扁。
+                ui.container(Style::row().w_fill().my(10).justify_center())
+                    .children(|ui| {
+                        ui.canvas(dim.w, height).paint(|p| {
+                            crate::math::paint(
+                                p,
+                                &nodes,
+                                size,
+                                theme.foreground,
+                                dim.up + 2.0,
+                                true,
+                                dim.w,
+                            );
+                        });
                     });
             }
             Block::Code { lang, code } => {
@@ -60,7 +90,7 @@ pub fn render(ui: &mut Ui<'_>, blocks: &[Block]) {
                     .text_color(theme.muted_foreground)
                     .children(|ui| {
                         ui.container(Style::column().w_fill()).children(|ui| {
-                            render(ui, blocks);
+                            render(ui, blocks, images, base);
                         });
                     });
             }
@@ -82,7 +112,7 @@ pub fn render(ui: &mut Ui<'_>, blocks: &[Block]) {
                                 ui.text(marker).mono().text_color(tint).w(30);
                                 ui.container(Style::column().w_fill().gap(2))
                                     .children(|ui| {
-                                        render(ui, &item.blocks);
+                                        render(ui, &item.blocks, images, base);
                                     });
                             });
                         }
@@ -125,6 +155,52 @@ pub fn render(ui: &mut Ui<'_>, blocks: &[Block]) {
     }
 }
 
+/// 一张独占一段的图片：按预览可用宽度等比缩放，取不到就画占位提示。
+fn image_block(
+    ui: &mut Ui<'_>,
+    src: &str,
+    alt: &str,
+    images: &mut ImageCache,
+    base: Option<&Path>,
+) {
+    let theme = ui.theme();
+    let room = (ui.available_width() - 4.0).max(120.0);
+    let loaded = images.get(src, base);
+    let label = if alt.trim().is_empty() { src } else { alt };
+    ui.container(Style::column().w_fill().my(8))
+        .children(|ui| match loaded {
+            Some(bitmap) => {
+                let (pw, ph) = bitmap.size();
+                let (pw, ph) = (pw.max(1) as f32, ph.max(1) as f32);
+                // 只缩小不放大，另外压一个高度上限，免得超长图把整页挤没。
+                let scale = (room / pw).min(540.0 / ph).min(1.0).max(0.01);
+                ui.image(bitmap)
+                    .size((pw * scale).max(1.0), (ph * scale).max(1.0))
+                    .alt(label);
+            }
+            None => {
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .p(16)
+                        .gap(10)
+                        .items_center()
+                        .rounded(8)
+                        .border(1.0, theme.border)
+                        .bg(theme.muted),
+                )
+                .children(|ui| {
+                    ui.icon(IconName::Image).text_color(theme.muted_foreground);
+                    ui.container(Style::column().w_fill().gap(2))
+                        .children(|ui| {
+                            ui.text(label).text_sm();
+                            ui.text(format!("图片无法显示：{src}")).text_sm().muted();
+                        });
+                });
+            }
+        });
+}
+
 /// 一段带行内样式的文字。
 fn paragraph(ui: &mut Ui<'_>, spans: &[Span]) {
     paragraph_styled(ui, spans, None, None);
@@ -137,6 +213,59 @@ fn paragraph_styled(
     size: Option<f32>,
     weight: Option<FontWeight>,
 ) {
+    let theme = ui.theme();
+    // 段落里有行内公式时，文字和公式要并排摆：整段拆成若干段文字 + 若干段公式。
+    if spans.iter().any(|span| span.math.is_some()) {
+        let base = size.unwrap_or(15.0);
+        ui.container(
+            Style::row()
+                .w_fill()
+                .items_center()
+                .gap(1.0)
+                .overflow_hidden(),
+        )
+        .children(|ui| {
+            let mut run: Vec<&Span> = Vec::new();
+            for span in spans {
+                match &span.math {
+                    Some(tex) => {
+                        if !run.is_empty() {
+                            rich_text_run(ui, &run, size, weight);
+                            run.clear();
+                        }
+                        let nodes = crate::math::parse(tex);
+                        let dim = crate::math::measure(&nodes, base, false);
+                        // 行内公式也用画布：高度对齐一行文字，基线放在文字中线上。
+                        // 多给 3px 高度，避免上标顶部被画布边缘切开。
+                        let height = (dim.h() + 3.0).max(base * 1.3);
+                        ui.canvas(dim.w + 2.0, height).paint(|p| {
+                            let baseline = height / 2.0 + base * 0.30;
+                            crate::math::paint(
+                                p,
+                                &nodes,
+                                base,
+                                theme.foreground,
+                                baseline,
+                                false,
+                                dim.w + 2.0,
+                            );
+                        });
+                    }
+                    None => run.push(span),
+                }
+            }
+            if !run.is_empty() {
+                rich_text_run(ui, &run, size, weight);
+            }
+        });
+        return;
+    }
+    let refs: Vec<&Span> = spans.iter().collect();
+    rich_text_run(ui, &refs, size, weight);
+}
+
+/// 用富文本控件排一段纯文字。
+fn rich_text_run(ui: &mut Ui<'_>, spans: &[&Span], size: Option<f32>, weight: Option<FontWeight>) {
     let theme = ui.theme();
     let text = ui.rich_text::<()>(|t| {
         for span in spans {

@@ -69,10 +69,6 @@ pub fn line_col(text: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-pub fn char_count(text: &str) -> usize {
-    text.chars().count()
-}
-
 /// 粗略的「字数」统计：中日韩字符逐字计数，西文按空白分词计数。
 pub fn word_count(text: &str) -> usize {
     let mut cjk = 0usize;

@@ -11,15 +11,12 @@ pub struct Span {
     pub code: bool,
     pub strike: bool,
     pub link: bool,
-}
-
-impl Span {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            ..Default::default()
-        }
-    }
+    /// 图片的地址：有值时 `text` 是它的替代文字。
+    pub image: Option<String>,
+    /// 行内公式的 LaTeX 原文：有值时 `text` 也是它，便于降级成正文字。
+    pub math: Option<String>,
+    /// 该公式是 `$$...$$` 块级写法：段落里只有它时提成 `Block::Math`。
+    pub math_block: bool,
 }
 
 #[derive(Clone)]
@@ -36,6 +33,15 @@ pub enum Block {
         spans: Vec<Span>,
     },
     Paragraph(Vec<Span>),
+    /// 独占一段的图片：`alt` 是替代文字，`src` 是原始地址。
+    Image {
+        src: String,
+        alt: String,
+    },
+    /// 独立成行的公式：`tex` 是 `$$...$$` 里的原文。
+    Math {
+        tex: String,
+    },
     Code {
         lang: String,
         code: String,
@@ -79,6 +85,9 @@ impl Style {
             strike: self.strike > 0,
             link: self.link > 0,
             code: false,
+            image: None,
+            math: None,
+            math_block: false,
         }
     }
 }
@@ -121,9 +130,13 @@ pub fn parse(source: &str) -> Vec<Block> {
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_MATH);
 
     let mut frames: Vec<Frame> = vec![Frame::Root(Vec::new())];
     let mut style = Style::default();
+    // 正在解析的图片：`![alt](src)` 里的 alt 走 Text 事件，src 在起始标签上。
+    let mut image_src: Option<String> = None;
+    let mut image_alt = String::new();
 
     for event in Parser::new_ext(source, options) {
         match event {
@@ -186,16 +199,17 @@ pub fn parse(source: &str) -> Vec<Block> {
                 Tag::Strong => style.bold += 1,
                 Tag::Strikethrough => style.strike += 1,
                 Tag::Link { .. } => style.link += 1,
-                Tag::Image { .. } => {
+                Tag::Image { dest_url, .. } => {
                     style.link += 1;
-                    append(&mut frames, style.span("🖼 ".to_string()));
+                    image_src = Some(dest_url.to_string());
+                    image_alt.clear();
                 }
                 _ => {}
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph => {
                     if let Some(Frame::Para(spans)) = pop(&mut frames) {
-                        push_block(&mut frames, Block::Paragraph(trim_spans(spans)));
+                        push_block(&mut frames, to_block(spans));
                     }
                 }
                 TagEnd::Heading(_) => {
@@ -236,7 +250,7 @@ pub fn parse(source: &str) -> Vec<Block> {
                         let mut blocks = blocks;
                         let spans = trim_spans(spans);
                         if !spans.is_empty() {
-                            blocks.insert(0, Block::Paragraph(spans));
+                            blocks.insert(0, to_block(spans));
                         }
                         if let Some(Frame::List { items, .. }) = frames.last_mut() {
                             items.push(ListItem {
@@ -276,10 +290,24 @@ pub fn parse(source: &str) -> Vec<Block> {
                 TagEnd::Strong => style.bold = style.bold.saturating_sub(1),
                 TagEnd::Strikethrough => style.strike = style.strike.saturating_sub(1),
                 TagEnd::Link => style.link = style.link.saturating_sub(1),
-                TagEnd::Image => style.link = style.link.saturating_sub(1),
+                TagEnd::Image => {
+                    style.link = style.link.saturating_sub(1);
+                    if let Some(src) = image_src.take() {
+                        let mut span = style.span(std::mem::take(&mut image_alt));
+                        span.image = Some(src);
+                        // 空替代文字的图片也不能被丢掉，所以不走 append。
+                        push_image_span(&mut frames, span);
+                    }
+                }
                 _ => {}
             },
-            Event::Text(text) => append(&mut frames, style.span(text.to_string())),
+            Event::Text(text) => {
+                if image_src.is_some() {
+                    image_alt.push_str(&text);
+                } else {
+                    append(&mut frames, style.span(text.to_string()));
+                }
+            }
             Event::Code(text) => {
                 let mut span = style.span(text.to_string());
                 span.code = true;
@@ -287,6 +315,21 @@ pub fn parse(source: &str) -> Vec<Block> {
             }
             Event::SoftBreak => append(&mut frames, style.span(" ".to_string())),
             Event::HardBreak => append(&mut frames, style.span("\n".to_string())),
+            Event::InlineMath(tex) => {
+                let mut span = style.span(tex.to_string());
+                span.math = Some(tex.to_string());
+                // 空公式也要留个位置，所以不走 append。
+                push_image_span(&mut frames, span);
+            }
+            Event::DisplayMath(tex) => {
+                // pulldown-cmark 把 $$...$$ 也发在段落内部，先记成 span，
+                // 等段落收尾时若整段只有它就提成块级公式。
+                let mut span = style.span(String::new());
+                span.text = tex.to_string();
+                span.math = Some(tex.to_string());
+                span.math_block = true;
+                push_image_span(&mut frames, span);
+            }
             Event::Rule => push_block(&mut frames, Block::Rule),
             Event::TaskListMarker(checked) => {
                 if let Some(Frame::Item { checked: slot, .. }) = frames.last_mut() {
@@ -342,6 +385,16 @@ fn append(frames: &mut Vec<Frame>, span: Span) {
     }
 }
 
+fn push_image_span(frames: &mut Vec<Frame>, span: Span) {
+    match frames.last_mut() {
+        Some(Frame::Para(spans)) => push_span(spans, span),
+        Some(Frame::Heading(_, spans)) => push_span(spans, span),
+        Some(Frame::Item { spans, .. }) => push_span(spans, span),
+        Some(Frame::Table { cell: Some(cell), .. }) => push_span(cell, span),
+        _ => {}
+    }
+}
+
 fn push_span(spans: &mut Vec<Span>, span: Span) {
     if let Some(last) = spans.last_mut() {
         if last.bold == span.bold
@@ -349,12 +402,40 @@ fn push_span(spans: &mut Vec<Span>, span: Span) {
             && last.code == span.code
             && last.strike == span.strike
             && last.link == span.link
+            && last.image == span.image
+            && last.math == span.math
+            && last.math_block == span.math_block
         {
             last.text.push_str(&span.text);
             return;
         }
     }
     spans.push(span);
+}
+
+/// 一张图独占一段时提成块级图片，否则仍按段落（行内图片只显示替代文字）。
+fn to_block(spans: Vec<Span>) -> Block {
+    let spans = trim_spans(spans);
+    // 整段只有一个 $$...$$ 时当块级公式，居中单独排版。
+    if spans.len() == 1 && spans[0].math_block {
+        if let Some(tex) = spans[0].math.clone() {
+            return Block::Math { tex };
+        }
+    }
+    if let Some(index) = spans.iter().position(|s| s.image.is_some()) {
+        let only_image = spans
+            .iter()
+            .enumerate()
+            .all(|(i, s)| i == index || s.text.trim().is_empty());
+        if only_image {
+            let span = &spans[index];
+            return Block::Image {
+                src: span.image.clone().unwrap_or_default(),
+                alt: span.text.clone(),
+            };
+        }
+    }
+    Block::Paragraph(spans)
 }
 
 fn trim_spans(mut spans: Vec<Span>) -> Vec<Span> {
@@ -364,7 +445,7 @@ fn trim_spans(mut spans: Vec<Span>) -> Vec<Span> {
     if let Some(last) = spans.last_mut() {
         last.text = last.text.trim_end().to_string();
     }
-    spans.retain(|s| !s.text.is_empty());
+    spans.retain(|s| !s.text.is_empty() || s.image.is_some() || s.math.is_some());
     spans
 }
 
@@ -394,6 +475,40 @@ mod tests {
             }
             _ => panic!("期望段落"),
         }
+    }
+
+    #[test]
+    fn parses_standalone_image_as_block() {
+        let blocks = parse("![应用图标](pics/icon.png)\n");
+        match blocks.first() {
+            Some(Block::Image { src, alt }) => {
+                assert_eq!(src, "pics/icon.png");
+                assert_eq!(alt, "应用图标");
+            }
+            other => panic!("期望图片块，得到 {:?}", other.map(std::mem::discriminant)),
+        }
+    }
+
+    #[test]
+    fn keeps_inline_image_inside_paragraph() {
+        let blocks = parse("图见 ![截图](a.png) 下面\n");
+        match blocks.first() {
+            Some(Block::Paragraph(spans)) => {
+                assert!(spans.iter().any(|s| s.image.as_deref() == Some("a.png")));
+                assert!(text_of(spans).contains("下面"), "正文文字要保留");
+            }
+            other => panic!("期望段落，得到 {:?}", other.map(std::mem::discriminant)),
+        }
+    }
+
+    #[test]
+    fn image_block_survives_trim() {
+        // 没有替代文字、前后带空白的图片，也要成为图片块而不是被裁掉。
+        let blocks = parse("\n  ![](b.png)  \n");
+        assert!(
+            matches!(blocks.first(), Some(Block::Image { src, .. }) if src == "b.png"),
+            "空 alt 的图片不能丢"
+        );
     }
 
     #[test]
@@ -463,4 +578,27 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert!(items[0].blocks.iter().any(|b| matches!(b, Block::List { .. })));
     }
+
+    #[test]
+    fn display_math_becomes_block() {
+        let blocks = parse("$$\\frac{a}{b}$$\n");
+        assert!(
+            matches!(blocks.first(), Some(Block::Math { .. })),
+            "块级公式没解析出来，块数={}",
+            blocks.len()
+        );
+    }
+
+    #[test]
+    fn inline_math_becomes_span() {
+        let blocks = parse("设 $x^2$ 为变量\n");
+        match blocks.first() {
+            Some(Block::Paragraph(spans)) => {
+                assert!(spans.iter().any(|s| s.math.is_some()), "行内公式没解析出来");
+            }
+            Some(_) => panic!("期望段落，实际不是段落"),
+            None => panic!("没有解析出任何块"),
+        }
+    }
 }
+
