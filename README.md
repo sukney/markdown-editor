@@ -4,6 +4,16 @@
 
 > **English overview.** A Markdown preview/editor desktop app in Rust, drawn entirely by [CPUI](https://cpui.io) with CPU software rasterization — no GPU needed. Edit on the left, see the rendered page on the right, and the right pane follows the left as you scroll so both sides always show the same place. It opens `.md` files (button, `Ctrl+O`, or drag-and-drop), shows images, renders `$…$` / `$$…$$` math and `\ce{}` chemistry, previews the real A4 paper with page-by-page render progress, exports a searchable PDF, and prints to the default printer. The whole UI ships in Chinese and English — switch with the `EN` / `中文` button in the header; the choice is saved to `%LOCALAPPDATA%\markdown-editor\settings.txt` and restored on the next launch. `.\package.ps1` produces a single GUI exe in `dist\` — double-clicking it opens the window with no console window behind it, at 5.74 MB (3.90 MB with `-Profile tiny`); see [打包](#打包). See [界面语言](#界面语言中文--english) for details.
 
+## 获取
+
+- **直接下载运行**：[Releases · v1.0.0](https://gitee.com/leus/markdown-editor/releases/tag/v1.0.0)
+  - `markdown-editor.exe` — 5.74 MB，release 构建，双击即用，不需要安装 Rust 或 .NET
+  - `markdown-editor-tiny.zip` — 2.06 MB，体积优先构建（exe 3.90 MB，CPU 渲染稍慢）
+- **克隆源码**：`git clone https://gitee.com/leus/markdown-editor.git`
+- **自己构建**：需要 Rust 1.89+（仓库内 `rust-toolchain.toml` 固定 1.100.1）；`cargo build --release` 出 `target\release\markdown-editor.exe`，或 `.\package.ps1` 出包校验（见 [打包](#打包)）
+
+仓库地址：<https://gitee.com/leus/markdown-editor> · 许可证 MIT
+
 ## 功能
 
 - **打开 / 另存**：`打开` 按钮或 `Ctrl+O`；保存 `Ctrl+S`，另存为 `Ctrl+Shift+S`
