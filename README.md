@@ -16,13 +16,19 @@
 
 ## 获取
 
-- **直接下载运行**：[Releases · v1.0.0](https://gitee.com/leus/markdown-editor/releases/tag/v1.0.0)
-  - `markdown-editor.exe` — 5.74 MB，release 构建，双击即用，不需要安装 Rust 或 .NET
-  - `markdown-editor-tiny.zip` — 2.06 MB，体积优先构建（exe 3.90 MB，CPU 渲染稍慢）
-- **克隆源码**：`git clone https://gitee.com/leus/markdown-editor.git`
-- **自己构建**：需要 Rust 1.89+（仓库内 `rust-toolchain.toml` 固定 1.100.1）；`cargo build --release` 出 `target\release\markdown-editor.exe`，或 `.\package.ps1` 出包校验（见 [打包](#打包)）
+| 平台 | 下载 | 源码 |
+| --- | --- | --- |
+| GitHub | [Releases · v1.0.0](https://github.com/sukney/markdown-editor/releases/tag/v1.0.0) | `git clone https://github.com/sukney/markdown-editor.git` |
+| Gitee（国内更快） | [发行版 · v1.0.0](https://gitee.com/leus/markdown-editor/releases/tag/v1.0.0) | `git clone https://gitee.com/leus/markdown-editor.git` |
 
-仓库地址：<https://gitee.com/leus/markdown-editor> · 许可证 MIT
+两个平台的发行版都挂同样的两个文件：
+
+- `markdown-editor.exe` — 5.74 MB，release 构建，双击即用，不需要安装 Rust 或 .NET
+- `markdown-editor-tiny.zip` — 2.06 MB，体积优先构建（exe 3.90 MB，CPU 渲染稍慢）
+
+**自己构建**：需要 Rust 1.89+（仓库内 `rust-toolchain.toml` 固定 1.100.1）；`cargo build --release` 出 `target\release\markdown-editor.exe`，或 `.\package.ps1` 出包校验（见 [打包](#打包)）
+
+许可证 MIT
 
 ## 功能
 
