@@ -575,6 +575,19 @@ impl MarkdownEditor {
             .unwrap_or_else(|| i18n::t(self.lang, "未命名", "Untitled").to_string())
     }
 
+    /// 图片相对路径的基准目录。
+    ///
+    /// 必须和预览用的是同一个：预览按**文档自己所在目录**解析，而侧边栏的 `folder`
+    /// 是「用户挑的文件列表根」，打开过一个别的文件夹之后两者就不是一个目录了。
+    /// 早先导出按 `folder` 解析，于是出现「右栏预览有图、打印预览和 PDF 里全空白」。
+    fn image_base(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+            .or_else(|| self.folder.clone())
+    }
+
     /// 打印 PDF 交给后台线程，界面不会因此卡住。
     fn start_export(&mut self, target: PathBuf) {
         if self.export_rx.is_some() {
@@ -583,7 +596,7 @@ impl MarkdownEditor {
         let lang = self.lang;
         let source = self.text.clone();
         let title = self.doc_title();
-        let base_dir = self.folder.clone();
+        let base_dir = self.image_base();
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
         self.export_started = Some(std::time::Instant::now());
@@ -654,7 +667,7 @@ impl MarkdownEditor {
         }
         let source = self.text.clone();
         let title = self.doc_title();
-        let base_dir = self.folder.clone();
+        let base_dir = self.image_base();
         self.preview = Some(PrintPreview::Rendering);
         self.preview_started = Some(Instant::now());
         self.preview_stage = i18n::t(lang, "正在排版成 PDF…", "Laying out the PDF…").to_string();
@@ -795,7 +808,7 @@ impl MarkdownEditor {
         }
         let source = self.text.clone();
         let title = self.doc_title();
-        let base_dir = self.folder.clone();
+        let base_dir = self.image_base();
         self.set_status(match crate::win::default_printer() {
             Some(name) => i18n::tf(
                 lang,
@@ -1434,15 +1447,18 @@ impl MarkdownEditor {
                         caret,
                         images,
                         path,
+                        folder,
                         lang,
                         ..
                     } = self;
                     let lang = *lang;
-                    // 图片相对地址按当前文档所在目录解析。
+                    // 图片相对地址按当前文档所在目录解析；还没保存过的文档退到侧边栏目录。
+                    // 这一条必须和 `image_base()` 一致，否则预览有图、导出的 PDF 里没图。
                     let base = path
                         .as_ref()
                         .and_then(|p| p.parent())
-                        .map(Path::to_path_buf);
+                        .map(Path::to_path_buf)
+                        .or_else(|| folder.clone());
                     ui.resizable(&mut split)
                         .min(240.0)
                         .min_rest(220.0)
@@ -2554,6 +2570,26 @@ mod tests {
         assert!(!editor.is_dirty(), "刚打开的文件不应是未保存状态");
     }
 
+    /// 打开过别的文件夹之后，导出与打印的图片基准仍要跟着当前文档，
+    /// 否则右栏预览有图、打印预览和导出的 PDF 里一张图都没有。
+    #[test]
+    fn image_base_follows_document_not_sidebar_folder() {
+        let doc = TempDir::new("imgdoc");
+        let file = doc.write("notes.md", "![图](pics/a.png)\n");
+        let other = TempDir::new("imgother");
+
+        let mut editor = MarkdownEditor::new(None, Lang::Zh);
+        editor.accept_dropped(vec![file.clone()]);
+        // 模拟「打开文件夹」选了一个不相干的目录
+        editor.folder = Some(other.0.clone());
+
+        assert_eq!(
+            editor.image_base().as_deref(),
+            Some(doc.0.as_path()),
+            "图片基准应当跟着文档目录走，而不是侧边栏目录"
+        );
+    }
+
     #[test]
     fn dropped_folder_fills_sidebar() {
         let dir = TempDir::new("folder");
@@ -2654,6 +2690,67 @@ mod tests {
         assert!(
             status.contains(".md"),
             "状态栏应提示需要 Markdown 文件：{status}"
+        );
+    }
+
+    /// 从 PDF 里捞出所有位图的宽度：图片没加载上时 Chromium 只会放一个
+    /// 14×16 的破损图标，光看 `/Subtype /Image` 个数会把「丢图」当成「有图」。
+    fn image_widths(pdf: &[u8]) -> Vec<u32> {
+        let text = String::from_utf8_lossy(pdf);
+        text.split("/Width ")
+            .skip(1)
+            .filter_map(|rest| {
+                rest.trim_start()
+                    .split(['/', ' ', '\r', '\n'])
+                    .next()
+                    .and_then(|digits| digits.parse::<u32>().ok())
+            })
+            .collect()
+    }
+
+    /// 端到端：侧边栏指向别的文件夹时，导出 PDF 仍要带上文档里的相对路径图片。
+    /// 会真的拉起一次无头浏览器，默认忽略：
+    /// `cargo test export_pdf_keeps_document_images -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn export_pdf_keeps_document_images() {
+        let doc = TempDir::new("pdf-images");
+        let pics = doc.0.join("pics");
+        fs::create_dir_all(&pics).expect("建图片目录");
+        fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/screenshots/print-preview.png"),
+            pics.join("a.png"),
+        )
+        .expect("复制图片");
+        let file = doc.write("doc.md", "# 图文\n\n![预览](pics/a.png)\n");
+        let other = TempDir::new("pdf-other");
+
+        let mut editor = MarkdownEditor::new(None, Lang::Zh);
+        editor.accept_dropped(vec![file]);
+        // 用户此前打开过另一个文件夹，侧边栏目录与文档目录已经分离
+        editor.folder = Some(other.0.clone());
+
+        let target = std::env::temp_dir().join(format!("md-pdf-img-{}.pdf", std::process::id()));
+        let _ = fs::remove_file(&target);
+        crate::export::export_pdf(
+            &editor.text,
+            "doc",
+            editor.image_base().as_deref(),
+            &target,
+            Lang::Zh,
+        )
+        .expect("导出 PDF");
+
+        let bytes = fs::read(&target).expect("读回 PDF");
+        let widths = image_widths(&bytes);
+        println!("IMAGE-OK> size={} widths={:?}", bytes.len(), widths);
+        let _ = fs::remove_file(&target);
+
+        assert!(
+            widths.iter().any(|width| *width > 200),
+            "PDF 里要出现真图，不能只剩破损占位图标（位图宽度 {widths:?}，共 {} 字节）",
+            bytes.len()
         );
     }
 }
