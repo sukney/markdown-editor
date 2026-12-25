@@ -39,10 +39,104 @@ fn profile_dir() -> PathBuf {
     base.join("markdown-editor").join("browser-profile")
 }
 
+/// 诊断日志：每次尝试的退出码、耗时、产物大小与 stderr 都记一行。
+/// 导出失败时弹窗会把这个路径给出来，用户可以直接发过来，不用靠猜。
+pub fn log_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("markdown-editor").join("export.log")
+}
+
+fn log_line(line: &str) {
+    use std::io::Write;
+    let path = log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{stamp}] {line}");
+    }
+}
+
+/// 等浏览器把 PDF 真正写完再判断成败。
+///
+/// Chromium 的 `--print-to-pdf` 是异步写盘：主进程经常在文件落盘之前就以退出码 0
+/// 结束（页面越大、本地图片越多越明显）。退出后立刻读文件会读到「不存在」，
+/// 于是每一次尝试都被判成失败，弹窗写「退出码 0，浏览器没给出原因」——
+/// 而实际上文件一两秒后就写好了，只是留在了 `.exporting.pdf` 上没人认领。
+/// 这里按体积稳定来判断：连续两次读到的体积相同且像样，就算写完。
+fn wait_for_pdf(path: &Path, limit: Duration) -> u64 {
+    let start = Instant::now();
+    let mut last = 0u64;
+    let mut stable = 0u32;
+    loop {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if size > 400 && size == last {
+            stable += 1;
+            if stable >= 2 {
+                return size;
+            }
+        } else {
+            last = size;
+            stable = 0;
+        }
+        if start.elapsed() >= limit {
+            return size;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// 把临时文件改成正式文件名。Windows 上浏览器子进程可能还握着句柄，失败就再试几次。
+fn rename_when_free(staging: &Path, target: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for attempt in 0..6 {
+        match std::fs::rename(staging, target) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last = Some(err);
+                if attempt < 5 {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+/// 结束一次浏览器调用，连它的子进程一起收掉。
+///
+/// 只 `kill` 直接子进程是不够的：Chromium 的 renderer / utility 进程会留下来
+/// 继续占着 user-data-dir，下一次导出启动的浏览器发现「已有实例」，会立刻以
+/// 退出码 0 退场、什么文件都不写 —— 表现就是「都导出失败，浏览器没给出原因」。
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// 一次浏览器调用的结果，失败时用来解释「为什么没出 PDF」。
 struct Outcome {
     code: Option<i32>,
     stderr: String,
+    elapsed: Duration,
 }
 
 impl Outcome {
@@ -64,15 +158,26 @@ impl Outcome {
                     || line.contains("Failed")
                     || line.contains("failed")
             })
-            .unwrap_or(i18n::t(
-                lang,
-                "浏览器没给出原因",
-                "the browser gave no reason",
-            ));
+            .unwrap_or_else(|| {
+                if self.elapsed < Duration::from_millis(1500) {
+                    i18n::t(
+                        lang,
+                        "浏览器秒退，多半是被已在运行的 Edge / 残留进程接管了",
+                        "the browser quit immediately, most likely taken over by a running Edge or a leftover process",
+                    )
+                } else {
+                    i18n::t(lang, "浏览器没给出原因", "the browser gave no reason")
+                }
+            });
         i18n::tf(
             lang,
-            || format!("退出码 {code}，{reason}"),
-            || format!("exit code {code}, {reason}"),
+            || format!("退出码 {code}，耗时 {:.1} 秒，{reason}", self.elapsed.as_secs_f32()),
+            || {
+                format!(
+                    "exit code {code}, took {:.1}s, {reason}",
+                    self.elapsed.as_secs_f32()
+                )
+            },
         )
     }
 }
@@ -127,24 +232,36 @@ pub fn export_pdf(
     let url = file_url(&page);
     let pdf_arg = format!("--print-to-pdf={}", staging.display());
 
-    // 两套配置挨个试：先复用固定 profile（快），再退到一次性 profile（干净）。
+    // 三套配置挨个试：先复用固定 profile（快），再退到两套一次性 profile（干净）。
     // 固定 profile 一旦被上一次的浏览器进程留下锁、或者里面的配置坏了，
     // 无头浏览器会一声不响地退出、什么都不写，这就是「都导出失败」的典型来源。
+    // 两套一次性目录是为了防「上一次的残留进程还占着目录」—— 每套都用新路径。
     let profiles = [
         (
             i18n::t(lang, "复用配置", "reused profile").to_string(),
             profile_dir(),
         ),
         (
-            i18n::t(lang, "全新配置", "fresh profile").to_string(),
-            work.join("profile-clean"),
+            i18n::t(lang, "独立配置 1", "clean profile 1").to_string(),
+            work.join("profile-1"),
+        ),
+        (
+            i18n::t(lang, "独立配置 2", "clean profile 2").to_string(),
+            work.join("profile-2"),
         ),
     ];
 
     let mut failures: Vec<String> = Vec::new();
+    let mut attempts = 0usize;
     for (label, profile) in profiles {
         let _ = std::fs::create_dir_all(&profile);
         for headless in ["--headless=new", "--headless"] {
+            attempts += 1;
+            if attempts > 1 {
+                // 上一次即使退出码是 0，子进程也可能还在收尾；立刻再起一个会撞上
+                // 同一个单例，于是「秒退 + 不产文件」。给它一点时间退干净。
+                std::thread::sleep(Duration::from_millis(400));
+            }
             let _ = std::fs::remove_file(&staging);
             let mut command = Command::new(&browser);
             command
@@ -163,10 +280,29 @@ pub fn export_pdf(
 
             match run_browser(&mut command, EXPORT_TIMEOUT, lang) {
                 Ok(outcome) => {
-                    let produced = std::fs::metadata(&staging).map(|m| m.len()).unwrap_or(0);
+                    // 浏览器退出不代表文件写完：给它一点时间落盘再判成败。
+                    let produced = wait_for_pdf(&staging, Duration::from_secs(8));
+                    log_line(&format!(
+                        "attempt {} {} ({}) code={:?} elapsed={:.2}s produced={} stderr={}",
+                        attempts,
+                        headless,
+                        label,
+                        outcome.code,
+                        outcome.elapsed.as_secs_f32(),
+                        produced,
+                        outcome
+                            .stderr
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .take(6)
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    ));
                     if produced > 400 {
+                        log_line(&format!("ok {headless} ({label}) {produced} bytes"));
                         // 成功才动真正的目标文件。
-                        if let Err(err) = std::fs::rename(&staging, target) {
+                        if let Err(err) = rename_when_free(&staging, target) {
                             let _ = std::fs::remove_file(&staging);
                             let _ = std::fs::remove_dir_all(&work);
                             let name = target
@@ -196,29 +332,37 @@ pub fn export_pdf(
                         || format!("{headless} ({label}): {}", outcome.describe(lang)),
                     ));
                 }
-                Err(err) => failures.push(i18n::tf(
-                    lang,
-                    || format!("{headless}（{label}）：{err}"),
-                    || format!("{headless} ({label}): {err}"),
-                )),
+                Err(err) => {
+                    log_line(&format!(
+                        "attempt {attempts} {headless} ({label}) failed: {err}"
+                    ));
+                    failures.push(i18n::tf(
+                        lang,
+                        || format!("{headless}（{label}）：{err}"),
+                        || format!("{headless} ({label}): {err}"),
+                    ))
+                }
             }
         }
     }
 
     let _ = std::fs::remove_file(&staging);
     let _ = std::fs::remove_dir_all(&work);
+    let log = log_path().display().to_string();
     Err(i18n::tf(
         lang,
         || {
             format!(
-                "浏览器没有生成 PDF（试了 {} 次）：\n{}",
+                "浏览器没有生成 PDF（试了 {} 次）：\n{}\n\n若 Edge 正开着，或上一次导出还没退干净，先关掉再试；\
+也可以把环境变量 MARKDOWN_EDITOR_BROWSER 指向 Chrome。每次尝试的明细已记到：{log}",
                 failures.len(),
                 failures.join("\n")
             )
         },
         || {
             format!(
-                "The browser did not produce a PDF ({} attempts):\n{}",
+                "The browser did not produce a PDF ({} attempts):\n{}\n\nIf Edge is running, or the previous export never exited, close it and try again; \
+you can also point MARKDOWN_EDITOR_BROWSER at Chrome. Attempt details were written to: {log}",
                 failures.len(),
                 failures.join("\n")
             )
@@ -251,6 +395,7 @@ fn run_browser(command: &mut Command, limit: Duration, lang: Lang) -> Result<Out
                 return Ok(Outcome {
                     code: status.code(),
                     stderr,
+                    elapsed: start.elapsed(),
                 });
             }
             Ok(None) => {}
@@ -263,8 +408,7 @@ fn run_browser(command: &mut Command, limit: Duration, lang: Lang) -> Result<Out
             }
         }
         if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_tree(&mut child);
             return Err(i18n::tf(
                 lang,
                 || format!("超过 {} 秒还没跑完，已结束浏览器", limit.as_secs()),
@@ -502,6 +646,27 @@ hr { border: none; border-top: 1px solid #d8dee4; margin: 1.4em 0; }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 浏览器退出后文件才落盘的情况：不能一读不到就判失败。
+    #[test]
+    fn waits_for_late_pdf_file() {
+        let dir = std::env::temp_dir().join(format!("md-waitpdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("late.pdf");
+
+        std::thread::spawn({
+            let path = path.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(600));
+                let _ = std::fs::write(&path, vec![b'x'; 2_000]);
+            }
+        });
+
+        let size = wait_for_pdf(&path, Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(size >= 2_000, "要等到延迟落盘的 PDF，实际只读到 {size} 字节");
+    }
 
     /// 中文文件名：`pulldown-cmark` 输出 HTML 时先把链接编码成 `%E5%85%A5`，
     /// 导出侧必须解码回真实路径再编码一次，否则拼出 `%25E5` 死路径 ——

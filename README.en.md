@@ -82,6 +82,8 @@ msedge.exe --headless=new --disable-gpu --no-pdf-header-footer --print-to-pdf="o
 - Export writes `<name>.exporting.pdf` first and only renames on success; a failed run never destroys the previous PDF
 - Capped at 20 preview pages (~134 MB of RGBA bitmaps) with a note when the document is longer
 - Relative image paths resolve against **the directory of the current document** — the same base the right-hand preview uses — so switching the file list to another folder never turns exported images into broken placeholders; names with Chinese characters or spaces need no escaping
+- **A failure tells you why**: the dialog lists each attempt's headless flag, profile, exit code, elapsed time and the browser's first real error, plus the path of `%LOCALAPPDATA%\markdown-editor\export.log`, where every attempt's produced size and stderr summary is appended
+- The browser exiting does not mean the PDF is written: Chromium prints asynchronously, so on big documents the main process often exits with code 0 while the file lands a second or two later. Success is decided only after the file size stops changing (up to 8 seconds), and the rename into place is retried while the browser may still hold a handle
 
 ## Scroll feel
 
