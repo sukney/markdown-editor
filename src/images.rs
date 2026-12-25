@@ -63,7 +63,7 @@ pub fn resolve(src: &str, base: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// 只处理 `%20` 这类常见转义，够覆盖文件名里的空格。
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

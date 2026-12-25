@@ -81,7 +81,7 @@ msedge.exe --headless=new --disable-gpu --no-pdf-header-footer --print-to-pdf="o
 - Export runs on a background thread; four combinations (`{reused profile, clean profile} × {--headless=new, --headless}`) are tried before failing, so a locked or corrupted profile self-heals
 - Export writes `<name>.exporting.pdf` first and only renames on success; a failed run never destroys the previous PDF
 - Capped at 20 preview pages (~134 MB of RGBA bitmaps) with a note when the document is longer
-- Relative image paths resolve against **the directory of the current document** — the same base the right-hand preview uses — so switching the file list to another folder never turns exported images into broken placeholders
+- Relative image paths resolve against **the directory of the current document** — the same base the right-hand preview uses — so switching the file list to another folder never turns exported images into broken placeholders; names with Chinese characters or spaces need no escaping
 
 ## Scroll feel
 

@@ -2720,10 +2720,11 @@ mod tests {
         fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("assets/screenshots/print-preview.png"),
-            pics.join("a.png"),
+            // 中文文件名，顺带守住「链接先被 URL 编码、导出端要解回来」这条路
+            pics.join("入场流程画布.png"),
         )
         .expect("复制图片");
-        let file = doc.write("doc.md", "# 图文\n\n![预览](pics/a.png)\n");
+        let file = doc.write("doc.md", "# 图文\n\n![预览](pics/入场流程画布.png)\n");
         let other = TempDir::new("pdf-other");
 
         let mut editor = MarkdownEditor::new(None, Lang::Zh);

@@ -391,7 +391,11 @@ fn resolve_images(html: &str, base_dir: &Path) -> String {
         if absolute || value.is_empty() {
             out.push_str(value);
         } else {
-            out.push_str(&file_url(&base_dir.join(value)));
+            // pulldown-cmark 输出 HTML 时会把链接目标做 URL 编码（中文变 %E5%85%A5），
+            // 直接拿去 join 就成了 %25E5 这种二次编码的死路径：预览侧解过码所以有图，
+            // 导出的 PDF 只剩破图。两边必须用同一套解码。
+            let decoded = crate::images::percent_decode(value);
+            out.push_str(&file_url(&base_dir.join(decoded)));
         }
         rest = after;
     }
@@ -498,6 +502,21 @@ hr { border: none; border-top: 1px solid #d8dee4; margin: 1.4em 0; }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 中文文件名：`pulldown-cmark` 输出 HTML 时先把链接编码成 `%E5%85%A5`，
+    /// 导出侧必须解码回真实路径再编码一次，否则拼出 `%25E5` 死路径 ——
+    /// 表现就是「右栏预览有图、导出的 PDF 里全是破图」。
+    #[test]
+    fn chinese_image_names_are_encoded_once() {
+        let dir = Path::new(r"D:\notes");
+        let html = to_html("![入场](images/01-入场流程画布.png)", "t", Some(dir));
+
+        assert!(
+            html.contains("images/01-%E5%85%A5%E5%9C%BA%E6%B5%81%E7%A8%8B%E7%94%BB%E5%B8%83.png"),
+            "中文文件名应当只编码一次：{html}"
+        );
+        assert!(!html.contains("%25E5"), "不能二次编码：{html}");
+    }
 
     #[test]
     fn html_has_body_and_title() {
