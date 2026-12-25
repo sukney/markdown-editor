@@ -20,8 +20,8 @@ Source on the left, live preview on the right — scrolled so both sides show th
 
 | Platform | Binary | Source |
 | --- | --- | --- |
-| GitHub | [Releases · v1.0.0](https://github.com/sukney/markdown-editor/releases/tag/v1.0.0) | `git clone https://github.com/sukney/markdown-editor.git` |
-| Gitee (faster in mainland China) | [Releases · v1.0.0](https://gitee.com/leus/markdown-editor/releases/tag/v1.0.0) | `git clone https://gitee.com/leus/markdown-editor.git` |
+| GitHub | [Releases · v1.0.1](https://github.com/sukney/markdown-editor/releases/tag/v1.0.1) | `git clone https://github.com/sukney/markdown-editor.git` |
+| Gitee (faster in mainland China) | [Releases · v1.0.1](https://gitee.com/leus/markdown-editor/releases/tag/v1.0.1) | `git clone https://gitee.com/leus/markdown-editor.git` |
 
 Both platforms carry the same two files:
 
